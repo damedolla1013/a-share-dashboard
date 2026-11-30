@@ -1,0 +1,65 @@
+name: Daily refresh
+
+# 每个交易日收盘后刷新数据并重建页面。
+# GitHub 的 cron 使用 UTC：北京时间 18:30 = UTC 10:30。
+# 注意：免费额度下 cron 可能延迟 10~30 分钟触发，属于正常现象。
+
+on:
+  schedule:
+    - cron: '30 10 * * 1-5'      # 周一至周五 18:30（北京）
+  workflow_dispatch:              # 支持在网页上手动点一次
+
+permissions:
+  contents: write                 # 需要把新的 data/ 和 dashboard.html 提交回仓库
+
+concurrency:
+  group: daily-refresh
+  cancel-in-progress: false       # 不允许并发，避免两次同时写文件
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Refresh data and rebuild dashboard
+        id: build
+        run: |
+          set -o pipefail
+          python scripts/build_dashboard.py --auto 2>&1 | tee build.log
+
+      - name: Commit data and page
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data dashboard.html
+          if git diff --staged --quiet; then
+            echo "::notice::数据无变化，跳过提交"
+          else
+            git commit -m "data: refresh $(TZ=Asia/Shanghai date +%Y-%m-%d)"
+            git push
+          fi
+
+      # 失败时把日志留在 artifact 里，便于排查（尤其是东财接口被限流的情况）
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: refresh-log-${{ github.run_number }}
+          path: |
+            build.log
+            logs/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 运行日志（每次刷新的输出，体积大且噪音多；CI 里会作为 artifact 保留 14 天）
+logs/
+build.log
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# WorkBuddy 内部工作笔记（属于工具私有数据，不应进公开仓库）
+.workbuddy/
+
+# 注意：data/ 目录必须提交！
+# data/*.csv 是十年历史序列，data/records.jsonl 是决策记录，
+# 它们是这个项目的唯一真相源，页面与记录全靠它们。
