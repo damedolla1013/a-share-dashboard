@@ -40,7 +40,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import requests
@@ -470,6 +471,28 @@ def fetch_bps(code: str) -> list[tuple[str, float]]:
     return [(d, bps) for d, bps, _ in fetch_fin(code) if bps is not None and bps > 0]
 
 
+def _cn_tz():
+    """北京时间时区。优先 zoneinfo；Windows 若缺 tzdata 则退化为固定 UTC+8
+    （中国自 1991 年起不再使用夏令时，固定偏移与 IANA 数据完全等价）。"""
+    try:
+        return ZoneInfo("Asia/Shanghai")
+    except Exception:
+        return timezone(timedelta(hours=8))
+
+
+CN_TZ = _cn_tz()
+
+
+def now_cn() -> datetime:
+    """当前北京时间（naive，便于与纯时间比较）。"""
+    return datetime.now(CN_TZ).replace(tzinfo=None)
+
+
+def today_cn() -> str:
+    """当前北京日期，格式 YYYY-MM-DD。"""
+    return now_cn().strftime("%Y-%m-%d")
+
+
 def fetch_trading_calendar(beg: str) -> list[str]:
     """用沪深300 指数日线取交易日历。"""
     payload = _get_json(KLINE_URL, {
@@ -500,7 +523,7 @@ def build_history(stocks: list[StockPB], years: int, verbose: bool = True) -> li
     因此即使个股期间发生转增/增发，只要当期的价格与 BPS 同为"当时口径"，
     该股贡献的 PB_i,t 仍是正确的。
     """
-    beg = (date.today() - timedelta(days=365 * years + 10)).strftime("%Y%m%d")
+    beg = (now_cn().date() - timedelta(days=365 * years + 10)).strftime("%Y%m%d")
     calendar = fetch_trading_calendar(beg)
     if not calendar:
         raise RuntimeError("交易日历获取失败")
@@ -583,7 +606,7 @@ def build_extra_history(all_stocks: list[StockPB], hs_codes: set[str],
     old_interval = REQUEST_INTERVAL
     REQUEST_INTERVAL = interval
     try:
-        beg = (date.today() - timedelta(days=365 * years + 10)).strftime("%Y%m%d")
+        beg = (now_cn().date() - timedelta(days=365 * years + 10)).strftime("%Y%m%d")
         calendar = fetch_trading_calendar(beg)
         if not calendar:
             raise RuntimeError("交易日历获取失败")
@@ -1371,7 +1394,7 @@ def report_dual(hs: dict, allm: dict, tb: dict, pctl: dict,
                 erp_ttm: dict | None = None) -> None:
     """混合口径报告：加权PB 取沪深300，破净率 取全 A 股，ERP 取沪深300 盈利收益率 − 10Y 国债。"""
     line = "=" * 64
-    eval_date = eval_date or date.today()
+    eval_date = eval_date or now_cn().date()
     # ERP 统一用 TTM 口径（与历史序列同一把尺子）；无 TTM 时退回东财动态PE
     ttm_ok = bool(erp_ttm and erp_ttm.get("ey"))
     ey_main = erp_ttm["ey"] if ttm_ok else hs["earnings_yield"]
@@ -1715,7 +1738,7 @@ def main() -> None:
     ap.add_argument("--mark-executed", action="store_true",
                     help="确认本次动作已执行，写入持仓状态（建议本身不落库）")
     args = ap.parse_args()
-    args.eval_date = args.eval_date or date.today()
+    args.eval_date = args.eval_date or now_cn().date()
 
     overrides: dict[str, float] = {}
     if args.pctl_override:
@@ -1778,7 +1801,7 @@ def main() -> None:
             if rows:
                 save_history(rows)
                 print(f"       已保存缓存：{HIST_CSV}")
-        today = date.today().strftime("%Y-%m-%d")
+        today = today_cn()
         pctl = percentile_stats(rows, hs["weighted_pb"], today, years=args.years)
         pctl["years"] = args.years
     else:

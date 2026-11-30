@@ -8,6 +8,9 @@ venv/
 logs/
 build.log
 
+# CI 部署 Pages 时临时生成的站点目录（不入库）
+site/
+
 # 编辑器 / 系统
 .vscode/
 .idea/

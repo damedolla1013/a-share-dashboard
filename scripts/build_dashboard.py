@@ -17,9 +17,10 @@ import argparse
 import csv
 import json
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,6 +31,36 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # 统一以 18:00 为界：18:00 之后的快照才视为「当日收盘数据」写入序列；
 # 18:00 之前一律不把当天纳入统计，避免用盘中价冒充收盘价污染分位基准。
 MARKET_CLOSE = dtime(18, 0)
+
+
+# ---------------------------------------------------------------- 北京时间
+# 全流程统一用北京时间，与运行环境的系统时区彻底解耦。
+#
+# 为什么必须这么做：GitHub Actions 的 runner 默认是 UTC，而本工作流的 cron
+# 是「UTC 10:30」＝ 北京 18:30。如果拿系统本地时间判断「是否已过 18:00
+# 收盘口径」，在 CI 上 datetime.now() 返回的是 10:30 < 18:00 → 永远判定
+# 「今天尚未收盘」→ 每天跳过抓取 → 数据永远停在最后一次本地更新的日期，
+# 而且任务显示绿色「成功」，极难察觉。
+def _cn_tz():
+    """北京时间时区。优先 zoneinfo；Windows 若缺 tzdata 则退化为固定
+    UTC+8——中国自 1991 年起不再使用夏令时，固定偏移与 IANA 数据完全等价。"""
+    try:
+        return ZoneInfo("Asia/Shanghai")
+    except Exception:
+        return timezone(timedelta(hours=8))
+
+
+CN_TZ = _cn_tz()
+
+
+def now_cn() -> datetime:
+    """当前北京时间（返回 naive，便于与 MARKET_CLOSE 等纯时间直接比较）。"""
+    return datetime.now(CN_TZ).replace(tzinfo=None)
+
+
+def today_cn() -> str:
+    """当前北京日期，格式 YYYY-MM-DD。"""
+    return now_cn().strftime("%Y-%m-%d")
 
 
 # ---------------------------------------------------------------- 数据准备
@@ -62,7 +93,7 @@ def _last_cached_date() -> str | None:
 
 def fetch_calendar(P, days: int = 45) -> list[str]:
     """取最近 N 天的交易日列表（含当日，当日可能是未完成的盘中 bar）。"""
-    beg = (date.today() - timedelta(days=days)).strftime("%Y%m%d")
+    beg = (now_cn().date() - timedelta(days=days)).strftime("%Y%m%d")
     try:
         return P.fetch_trading_calendar(beg)
     except Exception:
@@ -78,10 +109,10 @@ def wait_until_close_ready(cal: list[str]) -> bool:
     """
     if not cal:
         return False
-    today = date.today().strftime("%Y-%m-%d")
+    today = today_cn()
     if today not in cal:
         return False
-    now = datetime.now()
+    now = now_cn()
     if now.time() >= MARKET_CLOSE:
         return False
     wait = (datetime.combine(now.date(), MARKET_CLOSE) - now).total_seconds()
@@ -100,8 +131,8 @@ def last_complete_trading_day(cal: list[str]) -> str | None:
     """
     if not cal:
         return None
-    today = date.today().strftime("%Y-%m-%d")
-    if cal[-1] == today and datetime.now().time() < MARKET_CLOSE:
+    today = today_cn()
+    if cal[-1] == today and now_cn().time() < MARKET_CLOSE:
         cal = [d for d in cal if d < today]
     return cal[-1] if cal else None
 
@@ -310,14 +341,14 @@ def _refresh(P, cal: list[str]) -> dict:
         P.REQUEST_INTERVAL = old_interval
 
     day = last_complete_trading_day(cal) or tb["date"]
-    today = date.today().strftime("%Y-%m-%d")
+    today = today_cn()
     intraday = day != today
 
     if intraday:
         # 当前快照对应的是「今天盘中」，而序列里最后一个完整交易日是 day。
         # 两者不是同一根 K 线，绝不能把盘中价写到 day 那行去覆盖收盘价。
         # 这里只把盘中值作为「试算读数」返回，不碰历史序列。
-        print(f"  [注意] 当前是 {today} 盘中（{datetime.now().strftime('%H:%M')}），"
+        print(f"  [注意] 当前是 {today} 盘中（{now_cn().strftime('%H:%M')}），"
               f"快照不写入历史序列（最近完整交易日为 {day}）")
     else:
         # 口径提示：历史序列是「回溯法」（BPS 45 天滞后），快照是东财实时 PB，
@@ -365,7 +396,7 @@ def _refresh(P, cal: list[str]) -> dict:
             "erp": round(ey - tb["y10"], 2),
             "ey": round(ey, 2), "y10": tb["y10"],
             "intraday": intraday,
-            "src": (f"盘中快照 {today} {datetime.now().strftime('%H:%M')}（未入库）"
+            "src": (f"盘中快照 {today} {now_cn().strftime('%H:%M')}（未入库）"
                     if intraday else f"实时刷新 {day}"),
             "date": day if not intraday else today}
 
@@ -395,7 +426,7 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
                     print(f"检测到新交易日 {ltd}（本地止于 {cached}），开始刷新 …")
                     do_live = True
             if not do_live:
-                today = date.today().strftime("%Y-%m-%d")
+                today = today_cn()
                 hint = ""
                 if cached and today > cached:
                     hint = f"（今日 {today} 的数据将于 18:00 后纳入）"
@@ -418,7 +449,7 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         raise SystemExit("历史序列为空，请先运行 pb_snapshot.py 生成序列")
 
     payload = {
-        "generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "generated": now_cn().strftime("%Y-%m-%d %H:%M"),
         "asOf": dates[-1],
         "dates": dates,
         "pb": [round(pb_map[d], 4) for d in dates],
