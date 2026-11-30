@@ -717,7 +717,7 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 .dmsg b{color:#ff5252;font-weight:800;font-size:15px}
 
 /* ---------- 输入 ---------- */
-.inputs{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.inputs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 @media(max-width:760px){.inputs{grid-template-columns:repeat(2,1fr)}}
 .field label{display:block;font-size:13px;color:var(--tx2);font-weight:600;
   margin-bottom:4px;letter-spacing:.4px}
@@ -806,6 +806,13 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
 .rec-tbl .act-no{color:var(--tx3);font-weight:600}
 
 /* ---------- 小图 ---------- */
+.alloc-tbl{width:100%;border-collapse:separate;border-spacing:0}
+.alloc-tbl th{font-size:13px;color:var(--tx3);font-weight:600;padding:8px 6px;
+  text-align:center;background:var(--sink2);border-bottom:1px solid var(--line)}
+.alloc-tbl td{font-size:19px;font-weight:700;text-align:center;padding:11px 6px;
+  color:var(--tx);border-bottom:1px solid var(--line2)}
+.alloc-tbl td.eq{color:#ff5252;font-weight:900}
+.alloc-tbl tbody tr:hover{background:rgba(45,212,191,.05)}
 .mini-wrap{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 @media(max-width:900px){.mini-wrap{grid-template-columns:1fr}}
 .chart.mini{height:auto;cursor:crosshair}
@@ -937,16 +944,34 @@ footer b{color:var(--tx2)}
       <label>ERP <span class="u">%</span></label>
       <input id="inErp" type="number" step="0.01">
     </div>
-    <div class="field">
-      <label>当前仓位 <span class="u">%</span></label>
-      <input id="inPos" type="number" step="1">
-    </div>
-    <div class="field">
-      <label>实操上限 <span class="u">%</span></label>
-      <input id="inCap" type="number" step="1">
-    </div>
   </div>
   <div class="hint">改任一读数，下方分位、档位、票数、动作实时重算。分位由内嵌的 10 年日频序列现场计算，无需联网。</div>
+</div>
+
+<!-- 仓位比例分配 -->
+<div class="card" id="allocCard">
+  <div class="card-h"><h2>仓位比例分配</h2><span class="badge" id="allocBadge">权益仓位来源</span></div>
+  <div class="inputs">
+    <div class="field">
+      <label>权益金额</label>
+      <input id="inEq" type="number" step="any" min="0" value="30">
+    </div>
+    <div class="field">
+      <label>非权益金额</label>
+      <input id="inNonEq" type="number" step="any" min="0" value="70">
+    </div>
+    <div class="field">
+      <label>其他</label>
+      <input id="inOther" type="number" step="any" min="0" value="0">
+    </div>
+  </div>
+  <table class="alloc-tbl" style="margin-top:12px">
+    <thead><tr>
+      <th>权益仓位</th><th>非权益仓位</th><th>其他</th>
+    </tr></thead>
+    <tbody><tr id="allocRow"></tr></tbody>
+  </table>
+  <div class="hint" id="allocHint">三类金额按占三项之和的比例换算；权益仓位比例即为全页「当前权益仓位」，用于本期动作、偏离判断与决策记录。金额留空按 0 计。</div>
 </div>
 
 <!-- 三窗口 -->
@@ -982,25 +1007,11 @@ footer b{color:var(--tx2)}
   <div class="hint" id="voteHint"></div>
 </div>
 
-<!-- 动作 -->
-<div class="card">
-  <div class="card-h"><h2>本期动作</h2><span class="badge">月末看 · 跨档动 · ≤5%</span></div>
-  <div class="action" id="actBox">
-    <div>
-      <div class="at" id="actTitle">–</div>
-      <div class="ad" id="actDesc">–</div>
-    </div>
-  </div>
-  <table style="margin-top:12px">
-    <tbody id="tblAct"></tbody>
-  </table>
-</div>
-
 <!-- 走势图 -->
 <div class="card">
   <div class="card-h"><h2>沪深300 加权PB 走势</h2><span class="badge">近 10 年</span></div>
   <svg class="chart" id="chart" viewBox="0 0 900 300"></svg>
-  <div class="hint">灰横线为档位分界（PB 绝对值，仅作粗筛参考）；红色虚线为当前读数。</div>
+  <div class="hint">灰横线为档位分界（PB 绝对值，仅作粗筛参考）；红色虚线为当前读数。鼠标移到图上可查看该日期的 PB 数值。</div>
 </div>
 
 <!-- 破净率 / ERP 走势 -->
@@ -1048,6 +1059,20 @@ footer b{color:var(--tx2)}
       <th>ERP</th><th class="num">权益仓位</th>
     </tr></thead>
     <tbody></tbody>
+  </table>
+</div>
+
+<!-- 动作 -->
+<div class="card">
+  <div class="card-h"><h2>本期动作</h2><span class="badge">月末看 · 跨档动 · ≤5%</span></div>
+  <div class="action" id="actBox">
+    <div>
+      <div class="at" id="actTitle">–</div>
+      <div class="ad" id="actDesc">–</div>
+    </div>
+  </div>
+  <table style="margin-top:12px">
+    <tbody id="tblAct"></tbody>
   </table>
 </div>
 
@@ -1304,15 +1329,35 @@ function positionFromVotes(tier, n){
   return { target: P[tier][0], rule: '0 票 → 已在最低档，取下限', eff: tier };
 }
 
+/* ---------- 仓位比例分配（权益仓位唯一来源） ---------- */
+function allocAmounts(){
+  const eq  = parseFloat($('inEq').value)    || 0;
+  const ne  = parseFloat($('inNonEq').value) || 0;
+  const ot  = parseFloat($('inOther').value) || 0;
+  return { eq, ne, ot, sum: eq + ne + ot };
+}
+// 当前权益仓位比例（0~100）；三项全为 0 时按 0 计
+function equityRatio(){
+  const a = allocAmounts();
+  return a.sum > 0 ? a.eq / a.sum * 100 : 0;
+}
+function renderAlloc(){
+  const a = allocAmounts();
+  const pct = a.sum > 0 ? [a.eq, a.ne, a.ot].map(v => v / a.sum * 100) : [0, 0, 0];
+  $('allocRow').innerHTML = pct.map((v, i) =>
+    '<td' + (i === 0 ? ' class="eq"' : '') + '>' + fmt(v, 1) + '%</td>').join('');
+  $('allocBadge').textContent = '权益 ' + fmt(pct[0], 1) + '%';
+}
+
 /* ---------- 决策 ---------- */
 function decide(){
   const pb = parseFloat($('inPb').value);
   const below = parseFloat($('inBelow').value);
   const erp = parseFloat($('inErp').value);
-  const pos = parseFloat($('inPos').value) || 0;
-  const cap = parseFloat($('inCap').value);
-  const today = activeDate();          // 查询日或最新日
-  const capEff = isNaN(cap) ? 1000 : cap;
+  const pos = equityRatio();               // 当前权益仓位 = 仓位比例分配算出的权益占比
+  const cap = 1000;                        // 实操上限已取消：不再压制表内落点
+  const today = activeDate();              // 查询日或最新日
+  const capEff = cap;
 
   const wins = D.windows.map(y => {
     const a = windowPercentile(D.pb, pb, today, y);
@@ -1393,6 +1438,7 @@ const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#301a00',5:'#000000'
 const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#bf9b6b',5:'#c4888a'};
 
 function render(){
+  renderAlloc();          // 按三项金额算权益占比并刷新分配表
   const r = decide();
 
   // 头部
@@ -1410,9 +1456,8 @@ function render(){
   $('tierChip').style.background = TIER_BG[r.main.eff];
   $('tierChip').style.color = TIER_FG[r.main.eff];
   $('posMain').innerHTML = fmt(r.target, 0) + '<small>%</small>';
-  $('posMeta').textContent = r.capped
-    ? '表内落点 ' + fmt(r.tableTarget, 0) + '% 受实操上限 ' + fmt(r.cap, 0) + '% 压制'
-    : '档位区间 ' + r.band[0] + '–' + r.band[1] + '%，落点 ' + fmt(r.tableTarget, 0) + '%';
+  $('posMeta').textContent = '档位区间 ' + r.band[0] + '–' + r.band[1] +
+    '%，表内落点 ' + fmt(r.tableTarget, 0) + '%（无实操上限）';
 
   const stepTxt = (r.step >= 0 ? '+' : '') + r.step.toFixed(0) + '%';
   $('actMain').textContent = r.doAct ? stepTxt : '不动';
@@ -1550,7 +1595,6 @@ function render(){
   else if (!r.isMonthEnd) notes.push('今日非月末（本月最后交易日 ' + r.mEnd + '），以上为推演，不产生实际调仓动作。');
   if (!r.consistent) notes.push('三窗口跨档，档位不稳健。主口径按 5 年取 ' + fmt(r.target, 0) +
     '%，保守口径 ' + fmt(r.consTarget, 0) + '%。');
-  if (r.capped) notes.push('实操上限 ' + fmt(r.cap, 0) + '% 正在压制表内落点 ' + fmt(r.tableTarget, 0) + '%。');
   if (r.main.eff !== r.main.tier) notes.push('0 票触发降档：分位定档「' +
     D.rules[r.main.tier - 1].label + '」，执行档「' + D.rules[r.main.eff - 1].label + '」。');
   if (Math.abs(r.remain) > 0.05 && r.doAct) notes.push('按每次 ≤' + D.maxStep + '% 节奏，还需 ' +
@@ -1560,6 +1604,7 @@ function render(){
     '<div class="note"><span class="i">' + (i + 1) + '</span><span>' + n + '</span></div>').join('');
 
   drawChart(r);
+  renderRecords();      // 决策记录「实际」列随权益占比实时刷新
 }
 
 /* ---------- 图表 ---------- */
@@ -1602,7 +1647,7 @@ function drawChart(r){
   }
   s += '<path d="' + path + 'L' + x(vals.length - 1) + ' ' + (H - PB) + 'L' + PL + ' ' + (H - PB) +
        'Z" fill="#2dd4bf" opacity="0.10"/>';
-  s += '<path d="' + path + '" fill="none" stroke="#2dd4bf" stroke-width="1.8" ' +
+  s += '<path d="' + path + '" fill="none" stroke="#2dd4bf" stroke-width="1.0" ' +
        'stroke-linejoin="round"/>';
 
   // 当前值
@@ -1622,7 +1667,25 @@ function drawChart(r){
            'fill="#8cb8ad" font-family="Songti SC,STSong,SimSun,serif">' + yr + '</text>';
     }
   }
+  // ── 悬停层（默认隐藏）
+  s += '<g id="chart-hover" style="display:none;pointer-events:none">' +
+       '<line id="chart-vline" x1="0" y1="' + PT + '" x2="0" y2="' + (H - PB) +
+       '" stroke="#f0abfc" stroke-width="1.4" stroke-dasharray="4 3" opacity=".95"/>' +
+       '<circle id="chart-dot" r="5" fill="#f0abfc" stroke="#5b0a63" stroke-width="1.5"/>' +
+       '<rect id="chart-tipbg" height="46" rx="5" fill="#0a1f1c" ' +
+       'stroke="rgba(240,171,252,.65)" stroke-width="1.2"/>' +
+       '<text id="chart-tip" font-size="16" font-weight="700" fill="#f0abfc" ' +
+       'font-family="Songti SC,STSong,SimSun,serif"></text></g>';
+
   svg.innerHTML = s;
+
+  svg._chart = { vals: vals, lo: lo, hi: hi, W: W, H: H,
+                 PL: PL, PR: PR, PT: PT, PB: PB };
+  if (!svg._chartBound){
+    svg._chartBound = true;
+    svg.addEventListener('mousemove', onMainMove);
+    svg.addEventListener('mouseleave', onMainLeave);
+  }
 }
 
 /* ---------- 小图（破净率 / ERP），带悬停读数 ---------- */
@@ -1646,12 +1709,12 @@ function drawMini(id, vals, curVal, color, unit){
   // ── 顶部标注带（在绘图区之外，不遮挡曲线与轴标签）
   s += '<rect x="0" y="0" width="' + W + '" height="' + (PT - 6) +
        '" fill="rgba(0,0,0,.16)" rx="4"/>';
-  s += '<text x="' + PL + '" y="26" font-size="17" font-weight="700" fill="#8fbdb2" ' +
+  s += '<text x="' + PL + '" y="26" font-size="16" font-weight="700" fill="#8fbdb2" ' +
        'font-family="' + FF + '">中位 ' + med.toFixed(1) + unit + '</text>';
-  s += '<text x="' + (W - PR) + '" y="26" text-anchor="end" font-size="17" font-weight="700" ' +
+  s += '<text x="' + (W - PR) + '" y="26" text-anchor="end" font-size="16" font-weight="700" ' +
        'fill="#ff5252" font-family="' + FF + '">当前 ' + curVal.toFixed(2) + unit + '</text>';
   // 极值提示
-  s += '<text x="' + PL + '" y="50" font-size="14" fill="#7fa79c" font-family="' + FF + '">' +
+  s += '<text x="' + PL + '" y="50" font-size="13" fill="#7fa79c" font-family="' + FF + '">' +
        '最低 ' + mn.toFixed(1) + unit + '　最高 ' + mx.toFixed(1) + unit + '</text>';
 
   // ── 横向网格
@@ -1675,7 +1738,7 @@ function drawMini(id, vals, curVal, color, unit){
   }
   s += '<path d="' + path + 'L' + x(vals.length - 1) + ' ' + (H - PB) + 'L' + PL + ' ' + (H - PB) +
        'Z" fill="' + color + '" opacity="0.09"/>';
-  s += '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="1.8" ' +
+  s += '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="1.0" ' +
        'stroke-linejoin="round"/>';
 
   // ── 当前值标记
@@ -1763,6 +1826,49 @@ function onMiniLeave(ev){
   if (g) g.style.display = 'none';
 }
 
+/* ---------- 主图（沪深300 加权PB）悬停读数 ---------- */
+function onMainMove(ev){
+  const svg = ev.currentTarget;
+  const m = svg._chart;
+  if (!m) return;
+  const box = svg.getBoundingClientRect();
+  const px = (ev.clientX - box.left) / box.width * m.W;
+  const idx = Math.round((px - m.PL) / (m.W - m.PL - m.PR) * (m.vals.length - 1));
+  if (idx < 0 || idx >= m.vals.length) return;
+
+  const i = idx;
+  const cx = m.PL + (m.W - m.PL - m.PR) * i / (m.vals.length - 1);
+  const cy = m.PT + (m.H - m.PT - m.PB) * (1 - (m.vals[i] - m.lo) / (m.hi - m.lo));
+
+  const g     = document.getElementById('chart-hover');
+  const vline = document.getElementById('chart-vline');
+  const dot   = document.getElementById('chart-dot');
+  const tipbg = document.getElementById('chart-tipbg');
+  const tip   = document.getElementById('chart-tip');
+  vline.setAttribute('x1', cx);
+  vline.setAttribute('x2', cx);
+  dot.setAttribute('cx', cx);
+  dot.setAttribute('cy', cy);
+
+  const label = D.dates[i] + '　PB ' + m.vals[i].toFixed(4);
+  tip.textContent = label;
+  let tw = 0;
+  for (const ch of label) tw += /[\u4e00-\u9fa5\uff00-\uffef]/.test(ch) ? 16 : 9.2;
+  const pw = tw + 20;
+  let tx = cx + 12;
+  if (tx + pw > m.W - 4) tx = cx - 12 - pw;
+  tip.setAttribute('x', tx + 9);
+  tip.setAttribute('y', m.PT + 26);
+  tipbg.setAttribute('x', tx);
+  tipbg.setAttribute('y', m.PT + 6);
+  tipbg.setAttribute('width', pw);
+  g.style.display = '';
+}
+function onMainLeave(ev){
+  const g = document.getElementById('chart-hover');
+  if (g) g.style.display = 'none';
+}
+
 /* ---------- 历史档位片段 ---------- */
 let segFilter = 'major';   // 'major' | 'all'
 
@@ -1812,7 +1918,7 @@ function renderRecords(){
       '<td class="num">' + (r.pb_pctl_5y != null ? Number(r.pb_pctl_5y).toFixed(1) + '%' : '–') + '</td>' +
       '<td><span class="chip-sm" style="background:' + TIER_BG[t] +
         ';color:' + TIER_FG_TBL[t] + '">' + (r.label || '') + '</span></td>' +
-      '<td class="num">' + (r.position_actual != null ? Number(r.position_actual).toFixed(0) + '%' : '–') + '</td>' +
+      '<td class="num" title="' + (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(0) + '%' : '无历史记录') + '">' + fmt(equityRatio(), 1) + '%</td>' +
       '<td class="num">' + Number(r.target).toFixed(0) + '%</td>' +
       '<td class="' + (doIt ? 'act-do' : 'act-no') + '">' + r.action + '</td>' +
       '</tr>';
@@ -1821,11 +1927,11 @@ function renderRecords(){
   const last = (D.records || [])[D.records.length - 1];
   if (last){
     $('recHint').textContent = '最近一条：' + last.date + ' 判「' + last.label + '」→ ' +
-      last.action + '（' + last.reason + '）。实际仓位请在 data/positions.csv 追加一行。';
+      last.action + '（' + last.reason + '）。「实际」列现显示「仓位比例分配」算出的权益占比。';
   }
 }
 
-['inPb','inBelow','inErp','inPos','inCap'].forEach(id => {
+['inPb','inBelow','inErp','inEq','inNonEq','inOther'].forEach(id => {
   $(id).addEventListener('input', render);
 });
 
@@ -1833,9 +1939,13 @@ function renderRecords(){
 $('inPb').value = D.latest.pb;
 $('inBelow').value = D.latest.below;
 $('inErp').value = D.latest.erp;
-// 实际仓位来自 data/positions.csv 的最后一行（不再用 localStorage）
-$('inPos').value = (D.currentPosition != null ? D.currentPosition : D.defaultPosition);
-$('inCap').value = 45;
+// 权益仓位来自「仓位比例分配」：默认权益=既有持仓、非权益补足到 100、其他=0
+(function initAlloc(){
+  const p = (D.currentPosition != null ? D.currentPosition : D.defaultPosition);
+  $('inEq').value = p;
+  $('inNonEq').value = 100 - p;
+  $('inOther').value = 0;
+})();
 renderRecords();
 
 // 日期查询初始化
@@ -1860,12 +1970,15 @@ $('btnLatest').addEventListener('click', backToLatest);
   $(id).addEventListener('keydown', e => { if (e.key === 'Enter') doQuery(); });
 });
 
-// 点击顶部仓位卡片：把该建议值填到「当前仓位」，方便你确认后再记到 positions.csv
+// 点击顶部仓位卡片：把建议仓位带入「仓位比例分配」（令权益占比 = 建议仓位，仅试算）
 $('posMain').parentElement.style.cursor = 'pointer';
-$('posMain').parentElement.title = '点击把建议仓位填入「当前仓位」栏（仅用于试算，不写入文件）';
+$('posMain').parentElement.title = '点击把建议仓位带入「仓位比例分配」（令权益占比=建议仓位，仅用于试算）';
 $('posMain').parentElement.addEventListener('click', () => {
   const r = decide();
-  $('inPos').value = Number(r.target.toFixed(1));
+  const t = Number(r.target.toFixed(1));
+  $('inEq').value = t;
+  $('inNonEq').value = 100 - t;
+  $('inOther').value = 0;
   render();
 });
 
