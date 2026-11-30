@@ -120,6 +120,7 @@ def has_remote() -> bool:
 
 def commit_and_push() -> tuple[bool, str]:
     """把 data/ 与 dashboard.html 提交并推送。返回 (是否推送成功, 说明)。"""
+    global GIT
     if not has_remote():
         return True, "未配置远程仓库，跳过推送（本地数据已更新）"
 
