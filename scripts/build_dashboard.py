@@ -727,6 +727,13 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 .field input:focus{outline:2px solid var(--peacock);outline-offset:-1px;
   border-color:var(--peacock);background:rgba(45,212,191,.09)}
 .field .u{font-size:12.5px;color:var(--tx3);font-weight:400}
+/* 读数：三项为数据快照，不可手动调整 */
+.field input[readonly]{color:var(--peacock-l)!important;background:rgba(0,0,0,.30)!important;
+  border-style:dashed;cursor:default;font-weight:700}
+.field input[readonly]:focus{outline:none;border-color:var(--line)}
+/* 仓位比例分配：输入框内所有字符为白色 */
+#allocCard .field input{color:#fff;font-size:16.5px;letter-spacing:0}
+#allocCard .field input::placeholder{color:rgba(232,246,242,.35)}
 
 /* ---------- 表 ---------- */
 table{width:100%;border-collapse:collapse;font-size:14.5px}
@@ -802,17 +809,48 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
 .rec-tbl td{padding:7px 8px;font-size:13.5px;white-space:nowrap}
 .rec-tbl tbody tr:hover{background:rgba(45,212,191,.07)}
 .rec-tbl td.num{font-size:14.5px;font-weight:600;letter-spacing:-.2px}
+.rec-tbl .chk{display:none;width:38px;text-align:center}
+.rec-tbl.edit .chk{display:table-cell}
+.rec-tbl .chk input{width:15px;height:15px;accent-color:var(--peacock);cursor:pointer;
+  vertical-align:middle}
+.mini-btn{font-family:var(--song);font-size:12px;font-weight:700;padding:3px 11px;
+  border-radius:5px;cursor:pointer;border:1px solid var(--line);background:var(--sink);
+  color:var(--tx2);letter-spacing:.4px;transition:.15s}
+.mini-btn:hover{border-color:var(--peacock);color:var(--peacock-l)}
+.mini-btn.danger{border-color:rgba(255,107,107,.42);color:#ff9b93}
+.mini-btn.danger:hover{background:rgba(255,107,107,.13);border-color:#ff6b6b}
 .rec-tbl .act-do{color:var(--peacock-l);font-weight:800}
 .rec-tbl .act-no{color:var(--tx3);font-weight:600}
 
 /* ---------- 小图 ---------- */
-.alloc-tbl{width:100%;border-collapse:separate;border-spacing:0}
-.alloc-tbl th{font-size:13px;color:var(--tx3);font-weight:600;padding:8px 6px;
-  text-align:center;background:var(--sink2);border-bottom:1px solid var(--line)}
-.alloc-tbl td{font-size:19px;font-weight:700;text-align:center;padding:11px 6px;
-  color:var(--tx);border-bottom:1px solid var(--line2)}
-.alloc-tbl td.eq{color:#ff5252;font-weight:900}
-.alloc-tbl tbody tr:hover{background:rgba(45,212,191,.05)}
+/* 仓位比例分配表：孔雀绿系表头 + 分栏 + 突出权益格 */
+.alloc-tbl{width:100%;border-collapse:separate;border-spacing:0;margin-top:14px;
+  border:1px solid rgba(45,212,191,.28);border-radius:9px;overflow:hidden;
+  background:var(--sink);box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}
+.alloc-tbl th{font-size:13px;color:var(--peacock-l);font-weight:700;letter-spacing:1px;
+  padding:9px 6px;text-align:center;
+  background:linear-gradient(180deg,rgba(45,212,191,.17),rgba(45,212,191,.06));
+  border-bottom:1px solid rgba(45,212,191,.26)}
+.alloc-tbl th:first-child{border-left:none}
+.alloc-tbl th + th{border-left:1px solid rgba(126,224,206,.12)}
+.alloc-tbl td{text-align:center;padding:12px 6px;color:var(--tx);
+  background:rgba(0,0,0,.10);border-bottom:1px solid rgba(126,224,206,.07)}
+.alloc-tbl td + td{border-left:1px solid rgba(126,224,206,.12)}
+.alloc-tbl td .v{display:block;font-size:21px;font-weight:900;line-height:1.2;letter-spacing:-.4px}
+.alloc-tbl td .cap{display:block;font-size:11.5px;font-weight:400;color:var(--tx3);
+  margin-top:3px;letter-spacing:.8px}
+.alloc-tbl td.eq{background:rgba(255,82,82,.08)}
+.alloc-tbl td.eq .v{color:#ff5252}
+.alloc-tbl td.eq .cap{color:#d89a9a}
+.alloc-actions{display:flex;gap:9px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.alloc-actions button{font-family:var(--song);font-size:13px;font-weight:700;padding:6px 16px;
+  border-radius:6px;cursor:pointer;border:1px solid var(--line);background:var(--sink);
+  color:var(--tx2);letter-spacing:.5px;transition:.15s}
+.alloc-actions button:hover{border-color:var(--peacock);color:var(--peacock-l)}
+.alloc-actions button.on{background:var(--peacock);border-color:var(--peacock);color:#04231f}
+.alloc-actions button.on.draft{background:#3d5a55;border-color:#3d5a55;color:var(--peacock-l)}
+.alloc-status{font-size:12.5px;color:var(--tx3);margin-top:7px;line-height:1.6}
+.alloc-status b{color:var(--peacock-l)}
 .mini-wrap{display:grid;grid-template-columns:1fr 1fr;gap:18px}
 @media(max-width:900px){.mini-wrap{grid-template-columns:1fr}}
 .chart.mini{height:auto;cursor:crosshair}
@@ -933,16 +971,16 @@ footer b{color:var(--tx2)}
   <div class="card-h"><h2>读数</h2><span class="badge" id="srcBadge">–</span></div>
   <div class="inputs">
     <div class="field">
-      <label>沪深300 加权PB</label>
-      <input id="inPb" type="number" step="0.0001">
+      <label>沪深300 加权PB <span class="u">· 只读</span></label>
+      <input id="inPb" type="number" step="0.0001" readonly>
     </div>
     <div class="field">
-      <label>全A 破净率 <span class="u">%</span></label>
-      <input id="inBelow" type="number" step="0.01">
+      <label>全A 破净率 <span class="u">% · 只读</span></label>
+      <input id="inBelow" type="number" step="0.01" readonly>
     </div>
     <div class="field">
-      <label>ERP <span class="u">%</span></label>
-      <input id="inErp" type="number" step="0.01">
+      <label>ERP <span class="u">% · 只读</span></label>
+      <input id="inErp" type="number" step="0.01" readonly>
     </div>
   </div>
   <div class="hint">改任一读数，下方分位、档位、票数、动作实时重算。分位由内嵌的 10 年日频序列现场计算，无需联网。</div>
@@ -954,15 +992,18 @@ footer b{color:var(--tx2)}
   <div class="inputs">
     <div class="field">
       <label>权益金额</label>
-      <input id="inEq" type="number" step="any" min="0" value="30">
+      <input id="inEq" type="text" inputmode="decimal" value="30"
+             title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
     </div>
     <div class="field">
       <label>非权益金额</label>
-      <input id="inNonEq" type="number" step="any" min="0" value="70">
+      <input id="inNonEq" type="text" inputmode="decimal" value="70"
+             title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
     </div>
     <div class="field">
       <label>其他</label>
-      <input id="inOther" type="number" step="any" min="0" value="0">
+      <input id="inOther" type="text" inputmode="decimal" value="0"
+             title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
     </div>
   </div>
   <table class="alloc-tbl" style="margin-top:12px">
@@ -971,7 +1012,12 @@ footer b{color:var(--tx2)}
     </tr></thead>
     <tbody><tr id="allocRow"></tr></tbody>
   </table>
-  <div class="hint" id="allocHint">三类金额按占三项之和的比例换算；权益仓位比例即为全页「当前权益仓位」，用于本期动作、偏离判断与决策记录。金额留空按 0 计。</div>
+  <div class="alloc-actions">
+    <button id="btnDraft" class="draft">确认草稿</button>
+    <button id="btnConfirm" class="on">确认</button>
+  </div>
+  <div class="alloc-status" id="allocStatus">–</div>
+  <div class="hint" id="allocHint">三类金额按占三项之和的比例换算；权益仓位比例即为全页「当前权益仓位」，用于本期动作、偏离判断与决策记录。金额留空按 0 计。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。</div>
 </div>
 
 <!-- 三窗口 -->
@@ -1078,7 +1124,11 @@ footer b{color:var(--tx2)}
 
 <!-- 决策记录 -->
 <div class="card">
-  <div class="card-h"><h2>决策记录</h2><span class="badge" id="recBadge">每个交易日一条</span></div>
+  <div class="card-h"><h2>决策记录</h2>
+    <button class="mini-btn" id="btnRecEdit">编辑</button>
+    <button class="mini-btn danger" id="btnRecDel" style="display:none">确认删除</button>
+    <button class="mini-btn" id="btnRecCancel" style="display:none">取消</button>
+  </div>
   <div class="rec-wrap">
     <table class="rec-tbl">
       <thead><tr>
@@ -1091,6 +1141,7 @@ footer b{color:var(--tx2)}
         <th class="num">实际</th>
         <th class="num">目标</th>
         <th>动作</th>
+        <th class="chk">勾选</th>
       </tr></thead>
       <tbody id="tblRec"></tbody>
     </table>
@@ -1121,6 +1172,57 @@ const D = __DATA__;
 /* ---------- 工具 ---------- */
 const $ = id => document.getElementById(id);
 const fmt = (v, n) => (v === null || v === undefined || isNaN(v)) ? '–' : v.toFixed(n);
+
+/* ---------- 本机状态：仓位确认 / 决策记录删除 ---------- */
+const LS_ALLOC = 'ashare_alloc_v1';
+const LS_DEL   = 'ashare_rec_deleted_v1';
+let allocConfirmed = false;      // false=草稿，true=已确认（写入决策记录「实际」列）
+let allocSavedAt   = null;
+let recDeleted     = new Set();  // 编辑模式删除的记录日期
+let recEditMode    = false;
+
+/* ---------- 四则运算表达式解析（不支持 eval，递归下降） ---------- */
+function calcExpr(src){
+  let t = src.trim();
+  if (t[0] === '=') t = t.slice(1).trim();
+  if (!t) throw new Error('表达式为空');
+  let i = 0;
+  const ws = () => { while (i < t.length && /\s/.test(t[i])) i++; };
+  function factor(){
+    ws();
+    if (t[i] === '+'){ i++; return factor(); }
+    if (t[i] === '-'){ i++; return -factor(); }
+    if (t[i] === '('){
+      i++; const v = expr(); ws();
+      if (t[i] !== ')') throw new Error('括号不匹配');
+      i++; return v;
+    }
+    const m = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(t.slice(i));
+    if (!m) throw new Error('无法识别的字符：' + t[i]);
+    i += m[0].length;
+    return parseFloat(m[0]);
+  }
+  function term(){
+    let v = factor(); ws();
+    while (i < t.length && (t[i] === '*' || t[i] === '/')){
+      const op = t[i++], r = factor();
+      v = (op === '*') ? v * r : v / r; ws();
+    }
+    return v;
+  }
+  function expr(){
+    let v = term(); ws();
+    while (i < t.length && (t[i] === '+' || t[i] === '-')){
+      const op = t[i++], r = term();
+      v = (op === '+') ? v + r : v - r; ws();
+    }
+    return v;
+  }
+  const v = expr(); ws();
+  if (i < t.length) throw new Error('多余字符：' + t.slice(i));
+  if (!isFinite(v)) throw new Error('除数为 0 或结果溢出');
+  return v;
+}
 
 function subDays(dstr, days){
   const d = new Date(dstr + 'T00:00:00');
@@ -1344,9 +1446,17 @@ function equityRatio(){
 function renderAlloc(){
   const a = allocAmounts();
   const pct = a.sum > 0 ? [a.eq, a.ne, a.ot].map(v => v / a.sum * 100) : [0, 0, 0];
+  const cap = ['权益仓位比例', '非权益仓位比例', '其他比例'];
   $('allocRow').innerHTML = pct.map((v, i) =>
-    '<td' + (i === 0 ? ' class="eq"' : '') + '>' + fmt(v, 1) + '%</td>').join('');
-  $('allocBadge').textContent = '权益 ' + fmt(pct[0], 1) + '%';
+    '<td' + (i === 0 ? ' class="eq"' : '') + '><span class="v">' + fmt(v, 1) +
+    '%</span><span class="cap">' + cap[i] + '</span></td>').join('');
+  $('allocBadge').textContent = '权益 ' + fmt(pct[0], 1) + '%' + (allocConfirmed ? ' · 已确认' : ' · 草稿');
+  $('allocStatus').innerHTML = allocConfirmed
+    ? '<b>已确认</b>：权益占比已写入决策记录「实际」列并保存在本机' +
+      (allocSavedAt ? '（' + allocSavedAt + '）' : '') + '。'
+    : '<b>草稿</b>：权益占比仅用于试算，不写入决策记录「实际」列。';
+  $('btnDraft').classList.toggle('on', !allocConfirmed);
+  $('btnConfirm').classList.toggle('on', allocConfirmed);
 }
 
 /* ---------- 决策 ---------- */
@@ -1709,12 +1819,12 @@ function drawMini(id, vals, curVal, color, unit){
   // ── 顶部标注带（在绘图区之外，不遮挡曲线与轴标签）
   s += '<rect x="0" y="0" width="' + W + '" height="' + (PT - 6) +
        '" fill="rgba(0,0,0,.16)" rx="4"/>';
-  s += '<text x="' + PL + '" y="26" font-size="16" font-weight="700" fill="#8fbdb2" ' +
+  s += '<text x="' + PL + '" y="26" font-size="14.5" font-weight="700" fill="#8fbdb2" ' +
        'font-family="' + FF + '">中位 ' + med.toFixed(1) + unit + '</text>';
-  s += '<text x="' + (W - PR) + '" y="26" text-anchor="end" font-size="16" font-weight="700" ' +
+  s += '<text x="' + (W - PR) + '" y="26" text-anchor="end" font-size="14.5" font-weight="700" ' +
        'fill="#ff5252" font-family="' + FF + '">当前 ' + curVal.toFixed(2) + unit + '</text>';
   // 极值提示
-  s += '<text x="' + PL + '" y="50" font-size="13" fill="#7fa79c" font-family="' + FF + '">' +
+  s += '<text x="' + PL + '" y="50" font-size="11.5" fill="#7fa79c" font-family="' + FF + '">' +
        '最低 ' + mn.toFixed(1) + unit + '　最高 ' + mx.toFixed(1) + unit + '</text>';
 
   // ── 横向网格
@@ -1722,14 +1832,14 @@ function drawMini(id, vals, curVal, color, unit){
     const v = lo + (hi - lo) * k / 3;
     const yy = y(v);
     s += '<line x1="' + PL + '" y1="' + yy + '" x2="' + (W - PR) + '" y2="' + yy +
-         '" stroke="rgba(126,224,206,.13)"/>';
+         '" stroke="rgba(126,224,206,.13)" stroke-width="0.55"/>';
     s += '<text x="' + (PL - 8) + '" y="' + (yy + 4.5) + '" text-anchor="end" font-size="14" ' +
          'fill="#8fbdb2" font-family="' + FF + '">' + v.toFixed(1) + '</text>';
   }
 
   // ── 中位线
   s += '<line x1="' + PL + '" y1="' + y(med) + '" x2="' + (W - PR) + '" y2="' + y(med) +
-       '" stroke="rgba(126,224,206,.55)" stroke-width="1.2" stroke-dasharray="4 4"/>';
+       '" stroke="rgba(126,224,206,.55)" stroke-width="0.7" stroke-dasharray="4 4"/>';
 
   // ── 面积 + 折线
   let path = '';
@@ -1738,13 +1848,13 @@ function drawMini(id, vals, curVal, color, unit){
   }
   s += '<path d="' + path + 'L' + x(vals.length - 1) + ' ' + (H - PB) + 'L' + PL + ' ' + (H - PB) +
        'Z" fill="' + color + '" opacity="0.09"/>';
-  s += '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="1.0" ' +
+  s += '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="0.6" ' +
        'stroke-linejoin="round"/>';
 
   // ── 当前值标记
   const cY = y(curVal);
   s += '<line x1="' + PL + '" y1="' + cY + '" x2="' + (W - PR) + '" y2="' + cY +
-       '" stroke="#ff5252" stroke-width="1.3" stroke-dasharray="4 3" opacity=".9"/>';
+       '" stroke="#ff5252" stroke-width="0.8" stroke-dasharray="4 3" opacity=".9"/>';
   s += '<circle cx="' + (W - PR) + '" cy="' + cY + '" r="4" fill="#ff5252"/>';
 
   // ── 年份
@@ -1897,19 +2007,24 @@ $('segMajor').addEventListener('click', () => { segFilter = 'major'; renderSegme
 
 /* ---------- 决策记录表 ---------- */
 function renderRecords(){
-  const recs = (D.records || []).slice().reverse();   // 最新在前
+  const all = (D.records || []).filter(r => !recDeleted.has(r.date));
+  const recs = all.slice().reverse();   // 最新在前
   const tb = $('tblRec');
+  document.querySelector('.rec-tbl').classList.toggle('edit', recEditMode);
   if (!recs.length){
-    tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--tx3);padding:18px">' +
+    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--tx3);padding:18px">' +
       '暂无记录，运行一次构建脚本后生成</td></tr>';
-    $('recBadge').textContent = '空';
     $('recHint').textContent = '每个交易日构建时会自动追加一条，落盘到 data/records.jsonl。';
     return;
   }
-  $('recBadge').textContent = recs.length + ' 条';
   tb.innerHTML = recs.map(r => {
     const t = r.tier || 3;
     const doIt = r.action === '执行';
+    const ratio = fmt(equityRatio(), 1) + '%';
+    const actual = allocConfirmed ? ratio
+      : (r.position_actual != null ? Number(r.position_actual).toFixed(0) + '%' : '–');
+    const tip = allocConfirmed ? '已确认权益占比 ' + ratio
+      : (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(0) + '%' : '无历史记录');
     return '<tr>' +
       '<td class="mono">' + r.date + '</td>' +
       '<td class="num">' + Number(r.pb).toFixed(4) + '</td>' +
@@ -1918,21 +2033,99 @@ function renderRecords(){
       '<td class="num">' + (r.pb_pctl_5y != null ? Number(r.pb_pctl_5y).toFixed(1) + '%' : '–') + '</td>' +
       '<td><span class="chip-sm" style="background:' + TIER_BG[t] +
         ';color:' + TIER_FG_TBL[t] + '">' + (r.label || '') + '</span></td>' +
-      '<td class="num" title="' + (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(0) + '%' : '无历史记录') + '">' + fmt(equityRatio(), 1) + '%</td>' +
+      '<td class="num" title="' + tip + '">' + actual + '</td>' +
       '<td class="num">' + Number(r.target).toFixed(0) + '%</td>' +
       '<td class="' + (doIt ? 'act-do' : 'act-no') + '">' + r.action + '</td>' +
+      '<td class="chk"><input type="checkbox" class="rec-chk" data-date="' + r.date + '"></td>' +
       '</tr>';
   }).join('');
 
-  const last = (D.records || [])[D.records.length - 1];
+  const last = all[all.length - 1];
   if (last){
-    $('recHint').textContent = '最近一条：' + last.date + ' 判「' + last.label + '」→ ' +
-      last.action + '（' + last.reason + '）。「实际」列现显示「仓位比例分配」算出的权益占比。';
+    $('recHint').textContent = recEditMode
+      ? '编辑模式：勾选后可单选/多选，点「确认删除」移除所选记录；删除仅在本机浏览器生效，不影响 data/records.jsonl。'
+      : '最近一条：' + last.date + ' 判「' + last.label + '」→ ' + last.action +
+        '（' + last.reason + '）。「实际」列' +
+        (allocConfirmed ? '显示已确认的权益占比。' : '显示历史实际仓位（草稿不写入）。');
   }
 }
 
 ['inPb','inBelow','inErp','inEq','inNonEq','inOther'].forEach(id => {
   $(id).addEventListener('input', render);
+});
+
+// 金额输入框：支持 =110+(2*5/4) 这类四则运算，回车出结果（两位小数）
+['inEq','inNonEq','inOther'].forEach(id => {
+  const el = $(id);
+  const commit = () => {
+    const raw = el.value.trim();
+    if (!raw){ el.value = '0.00'; render(); return; }
+    if (raw[0] === '='){
+      try{
+        const v = calcExpr(raw);
+        el.value = v.toFixed(2);
+        el.title = raw + ' = ' + v.toFixed(2);
+        render();
+      }catch(err){
+        el.title = '计算失败：' + err.message + '（支持 + - * / 与括号）';
+        el.style.borderColor = '#ff6b6b';
+        setTimeout(() => { el.style.borderColor = ''; }, 1000);
+      }
+    } else if (!isNaN(parseFloat(raw))){
+      el.value = parseFloat(raw).toFixed(2);
+      render();
+    }
+  };
+  el.addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); commit(); } });
+  el.addEventListener('blur', () => { if (el.value.trim()[0] === '=') commit(); });
+});
+
+// 仓位比例分配：确认草稿 / 确认
+$('btnDraft').addEventListener('click', () => {
+  allocConfirmed = false; allocSavedAt = null;
+  try{ localStorage.removeItem(LS_ALLOC); }catch(e){}
+  render();
+});
+$('btnConfirm').addEventListener('click', () => {
+  allocConfirmed = true;
+  allocSavedAt = new Date().toLocaleString('zh-CN');
+  const a = allocAmounts();
+  try{
+    localStorage.setItem(LS_ALLOC, JSON.stringify({
+      confirmed: true, amounts: [a.eq, a.ne, a.ot],
+      savedAt: allocSavedAt
+    }));
+  }catch(e){}
+  render();
+});
+
+// 决策记录：编辑 / 勾选删除
+$('btnRecEdit').addEventListener('click', () => {
+  recEditMode = true;
+  $('btnRecEdit').style.display = 'none';
+  $('btnRecDel').style.display = '';
+  $('btnRecCancel').style.display = '';
+  renderRecords();
+});
+$('btnRecCancel').addEventListener('click', () => {
+  recEditMode = false;
+  $('btnRecEdit').style.display = '';
+  $('btnRecDel').style.display = 'none';
+  $('btnRecCancel').style.display = 'none';
+  renderRecords();
+});
+$('btnRecDel').addEventListener('click', () => {
+  const picked = Array.from(document.querySelectorAll('.rec-chk:checked')).map(c => c.dataset.date);
+  if (!picked.length){ $('recHint').textContent = '请先勾选要删除的记录（可单选或多选）。'; return; }
+  picked.forEach(d => recDeleted.add(d));
+  try{ localStorage.setItem(LS_DEL, JSON.stringify(Array.from(recDeleted))); }catch(e){}
+  recEditMode = false;
+  $('btnRecEdit').style.display = '';
+  $('btnRecDel').style.display = 'none';
+  $('btnRecCancel').style.display = 'none';
+  renderRecords();
+  $('recHint').textContent = '已删除 ' + picked.length + ' 条记录（' + picked.join('、') +
+    '），仅在本机生效；刷新页面后仍保持删除。';
 });
 
 // 初始化
@@ -1945,6 +2138,23 @@ $('inErp').value = D.latest.erp;
   $('inEq').value = p;
   $('inNonEq').value = 100 - p;
   $('inOther').value = 0;
+})();
+// 恢复本机已确认的仓位分配与已删除记录
+(function restoreState(){
+  try{
+    const a = JSON.parse(localStorage.getItem(LS_ALLOC) || 'null');
+    if (a && a.confirmed && Array.isArray(a.amounts) && a.amounts.length === 3){
+      $('inEq').value = a.amounts[0];
+      $('inNonEq').value = a.amounts[1];
+      $('inOther').value = a.amounts[2];
+      allocConfirmed = true;
+      allocSavedAt = a.savedAt || null;
+    }
+  }catch(e){}
+  try{
+    const d = JSON.parse(localStorage.getItem(LS_DEL) || '[]');
+    if (Array.isArray(d)) recDeleted = new Set(d);
+  }catch(e){}
 })();
 renderRecords();
 
