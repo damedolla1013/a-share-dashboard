@@ -1,1 +1,6 @@
 requests>=2.31.0
+
+# IANA 时区库。脚本用 zoneinfo 取北京时间（Asia/Shanghai）。
+# Windows 的 Python 默认不自带 tzdata，缺了会退化为固定 UTC+8
+# （中国自 1991 年起无夏令时，两者等价），但装上更规范。
+tzdata>=2024.1

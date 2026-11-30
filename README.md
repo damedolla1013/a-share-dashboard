@@ -32,6 +32,8 @@ open_dashboard.bat        # Windows：刷新 + 自动打开浏览器
 ```
 dashboard.html          页面（数据全部内嵌，双击即可打开）
 index.html              Pages 根路径的跳转页
+.github/workflows/
+  daily.yml             定时抓数 → 重建页面 → 提交 → 部署 Pages
 scripts/
   pb_snapshot.py        数据抓取与序列生成（东财接口）
   build_dashboard.py    构建页面 + 决策记录
@@ -62,6 +64,10 @@ A 股 15:00 收盘，但数据商要到收盘后才完成结算。因此本项�
 这样可以避免把盘中价当成收盘价，永久污染分位基准。
 如果计划任务在 17:59 提前触发，脚本会自动等待到 18:00 再取数。
 
+> **时区**：18:00 一律指**北京时间**。脚本用 `zoneinfo` 显式取北京时间，
+> 不依赖运行机器的系统时区——这样在本地（UTC+8）、GitHub Actions（UTC）、
+> 或任何服务器上口径都一致。
+
 ## 记录实际仓位
 
 交易后手工编辑 `data/positions.csv`，追加一行：
@@ -75,31 +81,71 @@ date,position,note
 下次构建时，页面上的「当前仓位」会自动取最后一行的值，
 决策记录里的「实际」「偏离」也会同步更新。
 
+改完后提交并推送，线上站点才会更新：
+
+```bash
+git add data/positions.csv
+git commit -m "update position"
+git push
+```
+
 ## 部署到 GitHub Pages
+
+工作流 `.github/workflows/daily.yml` 已包含**完整的构建 + 部署**链路，
+部署由 Actions 完成（Source 选 GitHub Actions）。
 
 ### 1. 建仓库并推送
 
+本地仓库已初始化并提交，直接加远程并推送即可：
+
 ```bash
-git init
-git add .
-git commit -m "init: A-share valuation dashboard"
+cd /d "D:\workbuddy save\2026-11-28-17-13-42"
 git branch -M main
 git remote add origin https://github.com/<你的用户名>/<仓库名>.git
 git push -u origin main
 ```
 
+> 路径含空格（`workbuddy save`），`cd /d` 后一定要加引号。
+> 推送时提示输入密码，请用 **Personal Access Token**（勾选 `repo` 权限），
+> GitHub 已不接受账号密码推送。
+
 ### 2. 开启 Pages
 
-仓库 → **Settings → Pages** → Source 选 **GitHub Actions**。
+仓库 → **Settings → Pages** → **Source** 选 **GitHub Actions**。
 
-### 3. 确认自动任务已启用
+工作流里的 `actions/configure-pages` 也会自动尝试开启，但手动确认一次更稳妥。
 
-仓库 → **Actions** → 找到 "Daily refresh" → 右上角 **Enable workflow**。
+### 3. 启用并试跑工作流
 
-之后每个交易日 **18:30（北京时间）** 自动运行，
-新数据会提交回仓库，Pages 随即重新部署。
+仓库 → **Actions** → 左侧 **Daily refresh** → 右上角 **Enable workflow**。
+
+然后点 **Run workflow** 手动跑一次，确认这两步成功：
+
+| 步骤 | 成功标志 |
+|---|---|
+| Refresh data and rebuild dashboard | 输出 `已写入序列：YYYY-MM-DD ...` |
+| Deploy to GitHub Pages | 状态变绿，右侧出现站点链接 |
 
 访问地址：`https://<你的用户名>.github.io/<仓库名>/`
+
+之后每个交易日 **18:30（北京时间）** 自动运行，
+新数据会提交回仓库，同时重新部署站点。
+
+### ⏰ 关于时区（部署时最容易被忽略的坑）
+
+GitHub 的 cron 用 **UTC**，`30 10 * * 1-5` 对应北京 **18:30**。
+但 Actions 的 runner 系统时区是 **UTC**，而本项目的「18:00 收盘口径」
+按**北京时间**判断。
+
+若直接用系统本地时间判断，CI 上 `datetime.now()` 返回 10:30 < 18:00 →
+永远判定「今天尚未收盘」→ 每天跳过抓取 → **数据永远不更新，
+但任务显示绿色「成功」**，极难察觉。
+
+本项目已做双重保障：
+
+1. 脚本内部用 `zoneinfo` 显式取北京时间（`now_cn()` / `today_cn()`），
+   与运行环境时区完全解耦
+2. 工作流在 job 上设置 `env: TZ: Asia/Shanghai`
 
 ### 手动触发一次
 
@@ -113,6 +159,8 @@ Actions 页面 → "Daily refresh" → 右侧 **Run workflow**。
 | **GitHub Actions 在海外 IP** | 可能访问不到东财。首次运行请看日志；若持续失败，改用国内轻量云主机跑同一套脚本 |
 | **仓库公开 = 数据公开** | 免费 Pages 要求公开仓库。若数据不宜公开，改用 Cloudflare Pages（支持私有仓库）或自建服务器 |
 | **定时任务延迟** | 免费额度下 GitHub 的 cron 可能延迟 10~30 分钟，属正常 |
+| **CI 与本地同时推送冲突** | 本地计划任务和 CI 都会写数据、都会推送。若本地有未推送的提交，CI 的 `git push` 会失败。**建议本地只做「查看 + 记录仓位」，数据更新交给 CI**；或本地任务改为先 `git pull` |
+| **CI 时区** | 已修复（脚本用 zoneinfo + workflow 设 `TZ=Asia/Shanghai`）。详见下方「关于时区」 |
 
 ## 成本
 
