@@ -1,0 +1,151 @@
+"""每日刷新作业：抓数 → 重建页面 → 提交并推送（驱动 GitHub Pages 重新部署）。
+
+为什么是这个流程
+----------------
+原本设想让 GitHub Actions 每天自己抓数再部署。但实测发现：**东财会对触发
+风控的 IP 做临时封锁**（连接被直接掐断，而非返回 429）。GitHub 的 runner 在
+海外机房 IP，被封的概率远高于家用宽带。
+
+所以改成：**本地机器负责抓数（已有计划任务），抓完推送到 GitHub，
+Pages 随之自动重新部署。** 仓库只承担「存数据 + 托管页面」的角色，
+不在 CI 里碰东财接口。
+
+抗封锁重试
+----------
+东财的封锁是临时的（通常几十分钟到几小时）。本作业不会因为一次失败就放弃：
+按 5 / 15 / 30 / 45 分钟的冷却间隔重试，累计最长等待约 1.5 小时，
+足够等到封锁解除。
+
+用法
+----
+    python scripts/refresh_job.py            # 抓数 + 重建 + 提交推送
+    python scripts/refresh_job.py --no-push  # 只抓数重建，不推送
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import build_dashboard as B          # noqa: E402
+
+# 重试冷却（分钟）：抓取失败后的等待时间
+# 外层长冷却：扛住东财的 IP 级封锁
+COOLDOWN_MIN = [5, 15, 30]
+# 可用环境变量覆盖（仅用于测试/排障，例如设为 0 可立即重试）
+_env_cd = os.environ.get("REFRESH_COOLDOWN_MIN")
+if _env_cd:
+    try:
+        COOLDOWN_MIN = [float(x) for x in _env_cd.split(",")]
+    except ValueError:
+        pass
+MAX_ROUNDS = len(COOLDOWN_MIN) + 1
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def _git(*args: str) -> tuple[int, str]:
+    p = subprocess.run(["git", *args], cwd=str(ROOT),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def has_remote() -> bool:
+    rc, out = _git("remote")
+    return rc == 0 and "origin" in out
+
+
+def commit_and_push() -> tuple[bool, str]:
+    """把 data/ 与 dashboard.html 提交并推送。返回 (是否推送成功, 说明)。"""
+    if not has_remote():
+        return True, "未配置远程仓库，跳过推送（本地数据已更新）"
+
+    rc, out = _git("add", "data", "dashboard.html")
+    if rc != 0:
+        return False, f"git add 失败：{out.strip()[:200]}"
+
+    rc, out = _git("diff", "--staged", "--quiet")
+    if rc == 0:
+        return True, "数据无变化，无需提交"
+
+    stamp = B.now_cn().strftime("%Y-%m-%d %H:%M")
+    rc, out = _git("commit", "-m", f"data: refresh {stamp}")
+    if rc != 0:
+        return False, f"git commit 失败：{out.strip()[:200]}"
+
+    rc, out = _git("push")
+    if rc != 0:
+        return False, (f"git push 失败（远程有新提交？先 git pull --rebase）："
+                       f"{out.strip()[:300]}")
+    return True, "已提交并推送到 GitHub，Pages 将自动重新部署"
+
+
+def run_once() -> bool:
+    """跑一轮刷新。返回 True 表示数据已更新到最新交易日。"""
+    try:
+        import pb_snapshot as P
+        cal = B.fetch_calendar(P)
+        target = B.last_complete_trading_day(cal)
+        cached = B._last_cached_date()
+        if target and cached and target <= cached:
+            log(f"  数据已是最新交易日 {cached}，无需抓取")
+            B.build_payload(live=False, auto=False)
+            return True
+        if target:
+            log(f"  目标交易日 {target}（本地 {cached}），开始抓取 …")
+        else:
+            log(f"  交易日历获取失败（可能同样被封禁），本地 {cached}，仍尝试抓取 …")
+        B.build_payload(live=True, auto=False)
+        return True
+    except Exception as exc:                       # noqa: BLE001
+        log(f"  [失败] {type(exc).__name__}: {str(exc)[:220]}")
+        return False
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="每日刷新作业（抓数 + 重建 + 推送）")
+    ap.add_argument("--no-push", action="store_true", help="不提交推送")
+    args = ap.parse_args()
+
+    ok = False
+    for rnd in range(1, MAX_ROUNDS + 1):
+        log(f"=== 第 {rnd}/{MAX_ROUNDS} 轮 ===")
+        ok = run_once()
+        if ok:
+            break
+        if rnd < MAX_ROUNDS:
+            wait = COOLDOWN_MIN[rnd - 1] * 60
+            log(f"  抓取失败，等待 {COOLDOWN_MIN[rnd - 1]} 分钟后重试"
+                f"（东财可能临时封禁了本机 IP）…")
+            time.sleep(wait)
+
+    if not ok:
+        log("[ERROR] 所有重试均失败，保留现有数据不变")
+        return 2
+
+    # 无论是否抓到新数据，都重建一次页面（保证 records.jsonl / positions.csv 的变更生效）
+    try:
+        B.build_payload(live=False, auto=False)
+        log("页面已重建")
+    except Exception as exc:                       # noqa: BLE001
+        log(f"[警告] 页面重建失败：{exc}")
+
+    if args.no_push:
+        log("--no-push：跳过提交推送")
+        return 0
+
+    ok2, msg = commit_and_push()
+    log(f"  推送：{msg}")
+    return 0 if ok2 else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

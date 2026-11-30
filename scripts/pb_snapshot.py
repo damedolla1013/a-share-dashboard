@@ -56,6 +56,13 @@ REQUEST_INTERVAL = 1.0   # 单次请求间隔（秒）
 BATCH_INTERVAL = 1.5     # 批次操作间隔（秒）
 MAX_RETRIES = 5          # 限流最大重试次数
 BACKOFF_BASE = 2.0       # 指数退避基数：2s,4s,8s,10s(cap),10s
+# 东财会对触发风控的 IP 做临时封锁：表现为 TCP/TLS 握手成功后被直接掐断
+# （RemoteDisconnected / Connection reset），而不是返回 429。
+# 这种情况快速重试毫无意义（只会加深封锁），必须长冷却。
+# 单次请求的内层退避：只用来扛住几秒级的网络抖动或短时封锁。
+# 真正的「长时间封锁」由外层 refresh_job.py 的分钟级冷却处理，
+# 内层若也等很久，会让单次抓取膨胀到几十分钟，不可接受。
+BLOCK_BACKOFF = [10.0, 20.0, 40.0, 60.0, 60.0]
 
 FS_HS300 = "b:BK0500"                                              # 沪深300 成分股
 FS_ALL_A = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"     # 沪深京全部 A 股
@@ -152,6 +159,7 @@ def _is_rate_limited(status: int, payload: dict | None, body: str) -> bool:
 def em_get(params: dict, batch: bool = False, retries: int = MAX_RETRIES) -> dict:
     """带节流 + 限流退避重试的东财请求，返回 data 字段。"""
     last_err = "unknown"
+    resets = 0
     for attempt in range(retries):
         _throttle(batch=batch)
         _STATE["requests"] += 1
@@ -160,7 +168,21 @@ def em_get(params: dict, batch: bool = False, retries: int = MAX_RETRIES) -> dic
             resp = SESSION.get(CLIST_URL, params=params, timeout=20)
         except requests.RequestException as exc:
             last_err = f"网络异常 {exc.__class__.__name__}"
-            time.sleep(backoff(attempt))
+            # 识别「连接被服务端直接掐断」——这是东财按 IP 封锁的典型特征
+            msg = str(exc)
+            if "RemoteDisconnected" in msg or "Connection reset" in msg \
+                    or "Connection aborted" in msg:
+                resets += 1
+            else:
+                resets = 0
+            if resets >= 2:
+                wait = BLOCK_BACKOFF[min(resets - 2, len(BLOCK_BACKOFF) - 1)]
+                span = (f"{wait:.0f} 秒" if wait < 60 else f"{wait / 60:.0f} 分钟")
+                print(f"    [封锁] 东财疑似按 IP 临时封禁（连续 {resets} 次连接被掐断），"
+                      f"冷却 {span}后重试 …", flush=True)
+                time.sleep(wait)
+            else:
+                time.sleep(backoff(attempt))
             continue
 
         body = resp.text or ""
@@ -194,6 +216,7 @@ def em_get(params: dict, batch: bool = False, retries: int = MAX_RETRIES) -> dic
 
         if attempt > 0:
             _STATE["retries"] += attempt
+        resets = 0
         return data
 
     raise RuntimeError(f"连续 {retries} 次失败：{last_err}")

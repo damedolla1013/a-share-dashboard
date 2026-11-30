@@ -326,8 +326,14 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
 
 def _refresh(P, cal: list[str]) -> dict:
     """抓一次实时快照，并把结果增量写入三条历史序列。"""
+    # 注意：不要为了提速把请求间隔压到 0.3s。
+    # 东财对高频访问会按 IP 做临时封锁（表现为连接被直接掐断），
+    # 一次全A 抓取就是 60 页请求，压到 0.3s 极易触发封锁，
+    # 反而一次都拿不到。这里保持保守间隔（pb_snapshot 默认 1.0s / 批次 1.5s）。
     old_interval = getattr(P, "REQUEST_INTERVAL", 1.0)
-    P.REQUEST_INTERVAL = 0.3        # 该接口实测容忍 0.25s，无限制
+    old_batch = getattr(P, "BATCH_INTERVAL", 1.5)
+    P.REQUEST_INTERVAL = max(old_interval, 1.0)
+    P.BATCH_INTERVAL = max(old_batch, 1.5)
     try:
         print("  拉取沪深300 与全A 快照 …", flush=True)
         hs_stocks = P.fetch(P.FS_HS300, "沪深300")
@@ -339,6 +345,7 @@ def _refresh(P, cal: list[str]) -> dict:
         ey = ttm["ey"] if ttm else hs_c["earnings_yield"]
     finally:
         P.REQUEST_INTERVAL = old_interval
+        P.BATCH_INTERVAL = old_batch
 
     day = last_complete_trading_day(cal) or tb["date"]
     today = today_cn()

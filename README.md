@@ -7,11 +7,11 @@
 
 | 需求 | 实现方式 |
 |---|---|
-| 数据每天自动更新到最新 | 定时任务跑 `--auto`，比对最新交易日，过期才抓取 |
+| 数据每天自动更新到最新 | 计划任务跑 `refresh_job.py`，比对最新交易日，过期才抓取；被东财封锁时自动冷却重试 |
 | 只用收盘价，不用盘中价 | **18:00 之前不把当天纳入统计**；18:00 后的快照才算当日收盘 |
 | 历史数据可查 | `data/*.csv` 保存 10 年日频序列，页面可回看任意历史日 |
 | 判断记录可查、跨设备可读 | `data/records.jsonl` 每个交易日一条；`data/positions.csv` 记录实际仓位 |
-| 别的电脑也能看 | GitHub Pages 静态托管，或直接拷走 `dashboard.html`（完全离线可用） |
+| 别的电脑也能看 | GitHub Pages 静态托管（本地抓数后推送，服务器只部署），或直接拷走 `dashboard.html`（完全离线可用） |
 
 ## 快速开始（本地）
 
@@ -20,6 +20,9 @@ pip install -r requirements.txt
 
 # 刷新数据并重建页面（数据已最新时约 1 秒，需要抓取时约 100 秒）
 python scripts/build_dashboard.py --auto
+
+# 完整作业：抓数 + 抗封锁重试 + 重建 + 提交推送（计划任务调用的就是它）
+python scripts/refresh_job.py
 
 # 打开页面
 open_dashboard.bat        # Windows：刷新 + 自动打开浏览器
@@ -33,10 +36,11 @@ open_dashboard.bat        # Windows：刷新 + 自动打开浏览器
 dashboard.html          页面（数据全部内嵌，双击即可打开）
 index.html              Pages 根路径的跳转页
 .github/workflows/
-  daily.yml             定时抓数 → 重建页面 → 提交 → 部署 Pages
+  deploy.yml            推送后自动部署到 GitHub Pages（不抓数）
 scripts/
   pb_snapshot.py        数据抓取与序列生成（东财接口）
   build_dashboard.py    构建页面 + 决策记录
+  refresh_job.py        每日作业：抓数 + 抗封锁重试 + 重建 + 提交推送
 data/
   hs300_pb_history.csv  沪深300 加权PB 日频序列
   all_a_below_history.csv 全A 破净率日频序列
@@ -91,76 +95,106 @@ git push
 
 ## 部署到 GitHub Pages
 
-工作流 `.github/workflows/daily.yml` 已包含**完整的构建 + 部署**链路，
-部署由 Actions 完成（Source 选 GitHub Actions）。
+### 架构：本地抓数，服务器只部署
+
+```
+本地电脑（Windows 计划任务，18:10）
+  └─ refresh_only.bat → refresh_job.py
+       ├─ 抓东财（失败自动重试，扛临时封锁）
+       ├─ 重建 dashboard.html + records.jsonl
+       └─ git commit & push
+                    ↓
+         GitHub 仓库（存数据 + 托管页面）
+                    ↓
+         GitHub Actions（.github/workflows/deploy.yml）
+           └─ 打包静态站点 → 部署到 Pages
+                    ↓
+   https://<你的用户名>.github.io/<仓库名>/
+```
+
+**为什么不让 CI 抓数？** 东财会对触发风控的 IP 做临时封锁（表现为连接被
+直接掐断，而非返回 429）。GitHub 的 runner 在海外机房 IP，被封概率远高于
+家用宽带——这是实测确认的。所以把「抓数」放在本地，把「部署」放在云端。
 
 ### 1. 建仓库并推送
 
 本地仓库已初始化并提交，直接加远程并推送即可：
 
 ```bash
-cd /d "D:\workbuddy save\2026-11-28-17-13-42"
-git branch -M main
+cd /d "D://workbuddy save//2026-11-28-17-13-42"
 git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-git push -u origin main
+git push -u origin master
 ```
 
 > 路径含空格（`workbuddy save`），`cd /d` 后一定要加引号。
 > 推送时提示输入密码，请用 **Personal Access Token**（勾选 `repo` 权限），
 > GitHub 已不接受账号密码推送。
 
-### 2. 开启 Pages
+### 2. 把仓库设为 Public（免费 Pages 的硬性前提）
 
-仓库 → **Settings → Pages** → **Source** 选 **GitHub Actions**。
+仓库 → **Settings → General** → 最下方 **Danger Zone** →
+**Change visibility** → **Change visibility** → 选 **Public** → 确认。
 
-工作流里的 `actions/configure-pages` 也会自动尝试开启，但手动确认一次更稳妥。
+> **GitHub 免费账户的 Pages 只支持公开仓库。** 私有仓库在 Settings → Pages
+> 里无法选择 Build source，会一直 404。
+> 仓库里放的是市场数据（PB / 破净率 / ERP 序列）和自己的仓位记录，
+> 不含账号密码等敏感信息。若仍希望保持私有，可改用 Cloudflare Pages
+> （支持私有仓库），但要多注册一个账号并配置授权。
 
-### 3. 启用并试跑工作流
+### 3. 开启 Pages
 
-仓库 → **Actions** → 左侧 **Daily refresh** → 右上角 **Enable workflow**。
+仓库 → **Settings → Pages** → **Build and deployment** → **Source** 选
+**GitHub Actions** → Save。
 
-然后点 **Run workflow** 手动跑一次，确认这两步成功：
+工作流里的 `actions/configure-pages` 也会自动尝试开启，手动确认一次更稳妥。
 
-| 步骤 | 成功标志 |
-|---|---|
-| Refresh data and rebuild dashboard | 输出 `已写入序列：YYYY-MM-DD ...` |
-| Deploy to GitHub Pages | 状态变绿，右侧出现站点链接 |
+### 4. 试跑一次部署
+
+1. 仓库顶部 → **Actions** 标签
+2. 左侧选 **Deploy to Pages**（若显示 `This workflow was disabled`，
+   点横幅上的 **Enable workflow**）
+3. 右侧 → **Run workflow** → 分支选 `master` → 点绿色 **Run workflow**
+4. 等 1~2 分钟，状态变绿后右侧会出现站点链接
 
 访问地址：`https://<你的用户名>.github.io/<仓库名>/`
 
-之后每个交易日 **18:30（北京时间）** 自动运行，
-新数据会提交回仓库，同时重新部署站点。
+### 5. 日常自动运行
 
-### ⏰ 关于时区（部署时最容易被忽略的坑）
+| 环节 | 在哪里跑 | 频率 |
+|---|---|---|
+| 抓数 + 重建 + 推送 | 本地 Windows 计划任务 | 每交易日 18:10 |
+| 部署 Pages | GitHub Actions（推送触发） | 每次推送后自动 |
 
-GitHub 的 cron 用 **UTC**，`30 10 * * 1-5` 对应北京 **18:30**。
-但 Actions 的 runner 系统时区是 **UTC**，而本项目的「18:00 收盘口径」
-按**北京时间**判断。
+页面上的「数据至 X 日」永远反映**本地最后一次成功抓取**的日期——
+服务器端不产生任何数据，所以不会出现「网页比本地新」或「比本地旧」的错觉。
 
-若直接用系统本地时间判断，CI 上 `datetime.now()` 返回 10:30 < 18:00 →
-永远判定「今天尚未收盘」→ 每天跳过抓取 → **数据永远不更新，
-但任务显示绿色「成功」**，极难察觉。
+### ⏰ 关于时区
 
-本项目已做双重保障：
+「18:00 收盘口径」一律按**北京时间**判断。脚本用 `zoneinfo` 显式取北京时间，
+不依赖运行机器的系统时区——这样在本地（UTC+8）、GitHub Actions（UTC）、
+或任何服务器上口径都一致。
 
-1. 脚本内部用 `zoneinfo` 显式取北京时间（`now_cn()` / `today_cn()`），
-   与运行环境时区完全解耦
-2. 工作流在 job 上设置 `env: TZ: Asia/Shanghai`
+### ⛡️ 关于东财的临时封锁
 
-### 手动触发一次
+东财对高频访问会按 IP 做临时封锁。已做三重防护：
 
-Actions 页面 → "Daily refresh" → 右侧 **Run workflow**。
+1. **保守请求间隔**（1.0s / 批次 1.5s），不做「提速」压测
+2. **内层退避**：识别「连接被掐断」特征，冷却 10→20→40→60 秒后重试
+3. **外层长冷却**：`refresh_job.py` 按 5 / 15 / 30 分钟重试，累计约 1 小时，
+   足以等到封锁解除
+
+封锁是临时的，通常几十分钟到几小时。日志里的 `[封锁]` 行会明确提示。
 
 ## 已知风险
 
 | 风险 | 说明与应对 |
 |---|---|
-| **东财接口变动或限流** | 无官方 API 承诺，字段可能变。CI 失败时日志在 artifact 里；页面顶部始终显示「数据至 X 日」，不会假装最新 |
-| **GitHub Actions 在海外 IP** | 可能访问不到东财。首次运行请看日志；若持续失败，改用国内轻量云主机跑同一套脚本 |
+| **东财接口变动** | 无官方 API 承诺，字段可能变。抓取失败时日志会明确报错；页面顶部始终显示「数据至 X 日」，不会假装最新 |
+| **东财按 IP 临时封锁** | 实测会发生（连接被直接掐断）。已做三重防护（保守间隔 + 内层退避 + 外层长冷却）；封锁通常是临时的 |
 | **仓库公开 = 数据公开** | 免费 Pages 要求公开仓库。若数据不宜公开，改用 Cloudflare Pages（支持私有仓库）或自建服务器 |
-| **定时任务延迟** | 免费额度下 GitHub 的 cron 可能延迟 10~30 分钟，属正常 |
-| **CI 与本地同时推送冲突** | 本地计划任务和 CI 都会写数据、都会推送。若本地有未推送的提交，CI 的 `git push` 会失败。**建议本地只做「查看 + 记录仓位」，数据更新交给 CI**；或本地任务改为先 `git pull` |
-| **CI 时区** | 已修复（脚本用 zoneinfo + workflow 设 `TZ=Asia/Shanghai`）。详见下方「关于时区」 |
+| **CI 不抓数** | 部署工作流只做部署，不访问东财——这正是为了避开海外 IP 被封。代价是：本地电脑不开机时，站点就不会更新 |
+| **本地与远程推送冲突** | 本地任务会 `git push`。若你在别处手动改过仓库导致远程有本地没有的提交，推送会失败；此时先 `git pull --rebase` |
+| **定时任务延迟** | Windows 计划任务在 18:10 触发；若电脑当时关机/睡眠，当天不会更新，可手动双击 `refresh_only.bat` 补跑 |
 
 ## 成本
 

@@ -10,11 +10,16 @@ rem  Intended to be called by Windows Task Scheduler.
 rem
 rem  Behaviour:
 rem    - Locates a working Python (with requests) automatically.
-rem    - Runs build_dashboard.py --auto (skips fetching when the
-rem      local series is already current, so a normal day is ~1s).
+rem    - Runs scripts\refresh_job.py, which:
+rem        * fetches only when the local series is behind the latest
+rem          trading day (a normal day is ~1s),
+rem        * retries with cooldown when eastmoney blocks the IP,
+rem        * rebuilds the page and records a decision entry,
+rem        * commits and pushes to GitHub so Pages redeploys.
 rem    - Writes a timestamped log under .\logs\ and keeps 30 days.
 rem    - Uses a lock directory so two runs cannot overlap.
-rem  Exit code: 0 = success, 2 = no python, other = script failed.
+rem  Exit code: 0 = success, 2 = no python, 3 = push failed,
+rem            other = script failed.
 rem ============================================================
 
 set "LOGDIR=%~dp0logs"
@@ -90,9 +95,9 @@ rem  Note: the project path contains a space ("workbuddy save"), so an
 rem  absolute interpreter path must stay quoted. Branch per mode instead
 rem  of nesting quotes inside "%ComSpec% /c".
 if "%PYMODE%"=="abs" (
-  "%PY%" scripts\build_dashboard.py --auto >> "%LOG%" 2>&1
+  "%PY%" scripts\refresh_job.py >> "%LOG%" 2>&1
 ) else (
-  %PY% scripts\build_dashboard.py --auto >> "%LOG%" 2>&1
+  %PY% scripts\refresh_job.py >> "%LOG%" 2>&1
 )
 set "PYRC=%ERRORLEVEL%"
 
@@ -100,7 +105,7 @@ if "%PYRC%"=="0" (
   echo [OK] refresh finished successfully.>> "%LOG%"
 ) else (
   echo.>> "%LOG%"
-  echo [ERROR] build_dashboard.py exited with code %PYRC%.>> "%LOG%"
+  echo [ERROR] refresh_job.py exited with code %PYRC%.>> "%LOG%"
 )
 
 rem ---- housekeeping: delete logs older than 30 days -------------------

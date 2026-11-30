@@ -1,0 +1,64 @@
+name: Deploy to Pages
+
+# 只负责「部署」，不负责「抓数」。
+#
+# 为什么 CI 不抓数：东财会对触发风控的 IP 做临时封锁（连接被直接掐断）。
+# GitHub 的 runner 在海外机房 IP，被封的概率远高于家用宽带——实测确认。
+#
+# 因此分工如下：
+#   本地电脑（Windows 计划任务，18:10）
+#     └─ 抓东财 → 重建页面 → git commit & push
+#   GitHub Actions（本工作流）
+#     └─ 检出仓库 → 打包静态站点 → 部署到 GitHub Pages
+#
+# 页面因此始终是「本地最后一次成功抓取」的状态，服务器上不产生任何数据。
+
+on:
+  push:
+    branches: [master, main]      # 本地默认分支是 master，两者都兼容
+  workflow_dispatch:              # 也可以在网页上手动触发一次部署
+
+permissions:
+  contents: read                  # 只需读取
+  pages: write                    # 部署到 GitHub Pages
+  id-token: write                 # Pages 部署需要 OIDC 令牌
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: true        # 新推送到达时取消旧的部署，保证站点是最新版本
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 只发布站点需要的文件，避免把 scripts/、.github/ 等源文件也传上去
+      - name: Prepare site directory
+        run: |
+          mkdir -p site/data
+          cp index.html dashboard.html site/
+          cp -r data/. site/data/
+          echo "站点内容："
+          ls -la site/
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true           # 若仓库尚未开启 Pages，自动开启
+
+      - name: Upload Pages artifact
+        id: upload
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './site'
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
