@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -52,8 +53,62 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
+def find_git() -> str | None:
+    """定位 git 可执行文件。
+
+    Windows 计划任务的 PATH 与交互式命令行不同：git 往往**不在**持久化
+    PATH 里（只在 WorkBuddy / GitHub Desktop 的私有目录中）。
+    与 refresh_only.bat 定位 Python 的做法一致，这里做多级探测，
+    找不到就明确返回 None 并在日志里说明，而不是让整条推送链静默失败。
+    """
+    exe = "git.exe" if os.name == "nt" else "git"
+    found = shutil.which(exe)
+    if found:
+        return found
+
+    home = Path.home()
+    local = os.environ.get("LOCALAPPDATA", "")
+    candidates: list[Path] = []
+
+    # 1) GitHub Desktop 自带的 git
+    if local:
+        candidates += sorted(
+            Path(local).glob("GitHubDesktop/app-*/resources/app/git/cmd/git.exe"),
+            reverse=True)
+    # 2) WorkBuddy 自带的 PortableGit
+    candidates += sorted(
+        (home / ".workbuddy" / "binaries" / "PortableGit" / "versions").glob("*/bin/git.exe"),
+        reverse=True)
+    # 3) 标准安装位置
+    candidates += [
+        Path(r"C:/Program Files/Git/cmd/git.exe"),
+        Path(r"C:/Program Files (x86)/Git/cmd/git.exe"),
+        Path(local) / "Programs" / "Git" / "cmd" / "git.exe" if local else Path("."),
+    ]
+    # 4) WorkBuddy 安装目录内的 PortableGit
+    candidates += sorted(
+        Path(r"D://workbuddy//resources//vendor//PortableGit").glob("*/bin/git.exe"),
+        reverse=True)
+
+    for c in candidates:
+        try:
+            if c and c.is_file():
+                return str(c)
+        except OSError:
+            continue
+    return None
+
+
+GIT = None
+
+
 def _git(*args: str) -> tuple[int, str]:
-    p = subprocess.run(["git", *args], cwd=str(ROOT),
+    global GIT
+    if GIT is None:
+        GIT = find_git()
+    if GIT is None:
+        return 127, "找不到 git 可执行文件"
+    p = subprocess.run([GIT, *args], cwd=str(ROOT),
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
@@ -67,6 +122,13 @@ def commit_and_push() -> tuple[bool, str]:
     """把 data/ 与 dashboard.html 提交并推送。返回 (是否推送成功, 说明)。"""
     if not has_remote():
         return True, "未配置远程仓库，跳过推送（本地数据已更新）"
+
+    if GIT is None:
+        GIT = find_git()
+    log(f"  git = {GIT or '（未找到）'}")
+    if GIT is None:
+        return False, ("未找到 git 可执行文件（计划任务的 PATH 里通常没有 git）。"
+                       "数据已保存在本地，可手动在命令行执行 git push。")
 
     rc, out = _git("add", "data", "dashboard.html")
     if rc != 0:
