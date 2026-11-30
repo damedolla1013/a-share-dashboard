@@ -42,7 +42,7 @@ jobs:
       - name: Prepare site directory
         run: |
           mkdir -p site/data
-          cp index.html dashboard.html site/
+          cp index.html dashboard.html "择时-评估体系(权益).html" site/
           cp -r data/. site/data/
           echo "站点内容："
           ls -la site/

@@ -119,7 +119,7 @@ def has_remote() -> bool:
 
 
 def commit_and_push() -> tuple[bool, str]:
-    """把 data/ 与 dashboard.html 提交并推送。返回 (是否推送成功, 说明)。"""
+    """把 data/ 与 择时-评估体系(权益).html 提交并推送。返回 (是否推送成功, 说明)。"""
     global GIT
     if not has_remote():
         return True, "未配置远程仓库，跳过推送（本地数据已更新）"
@@ -131,7 +131,7 @@ def commit_and_push() -> tuple[bool, str]:
         return False, ("未找到 git 可执行文件（计划任务的 PATH 里通常没有 git）。"
                        "数据已保存在本地，可手动在命令行执行 git push。")
 
-    rc, out = _git("add", "data", "dashboard.html")
+    rc, out = _git("add", "data", "择时-评估体系(权益).html")
     if rc != 0:
         return False, f"git add 失败：{out.strip()[:200]}"
 

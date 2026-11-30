@@ -1,4 +1,4 @@
-# A股估值看板 · 三票分档
+# 权益配置-三票分档制
 
 一个自包含的估值看板：按 **PB 分位定档 + 三指标投票** 给出权益仓位建议，
 保留十年日频历史序列与逐日决策记录。
@@ -11,7 +11,7 @@
 | 只用收盘价，不用盘中价 | **18:00 之前不把当天纳入统计**；18:00 后的快照才算当日收盘 |
 | 历史数据可查 | `data/*.csv` 保存 10 年日频序列，页面可回看任意历史日 |
 | 判断记录可查、跨设备可读 | `data/records.jsonl` 每个交易日一条；`data/positions.csv` 记录实际仓位 |
-| 别的电脑也能看 | GitHub Pages 静态托管（本地抓数后推送，服务器只部署），或直接拷走 `dashboard.html`（完全离线可用） |
+| 别的电脑也能看 | GitHub Pages 静态托管（本地抓数后推送，服务器只部署），或直接拷走 `择时-评估体系(权益).html`（完全离线可用） |
 
 ## 快速开始（本地）
 
@@ -28,12 +28,12 @@ python scripts/refresh_job.py
 open_dashboard.bat        # Windows：刷新 + 自动打开浏览器
 ```
 
-也可以直接双击 `dashboard.html`——它是完全自包含的静态文件，不联网也能用。
+也可以直接双击 `择时-评估体系(权益).html`——它是完全自包含的静态文件，不联网也能用。
 
 ## 目录结构
 
 ```
-dashboard.html          页面（数据全部内嵌，双击即可打开）
+择时-评估体系(权益).html  页面（数据全部内嵌，双击即可打开）
 index.html              Pages 根路径的跳转页
 .github/workflows/
   deploy.yml            推送后自动部署到 GitHub Pages（不抓数）
@@ -101,7 +101,7 @@ git push
 本地电脑（Windows 计划任务，18:10）
   └─ refresh_only.bat → refresh_job.py
        ├─ 抓东财（失败自动重试，扛临时封锁）
-       ├─ 重建 dashboard.html + records.jsonl
+       ├─ 重建 择时-评估体系(权益).html + records.jsonl
        └─ git commit & push
                     ↓
          GitHub 仓库（存数据 + 托管页面）

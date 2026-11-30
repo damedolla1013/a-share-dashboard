@@ -3,7 +3,7 @@
 """
 A 股估值看板 · 生成自包含 HTML
 ================================================
-输出 dashboard.html：数据、规则、图表全部内嵌，双击即可在浏览器打开，
+输出 择时-评估体系(权益).html：数据、规则、图表全部内嵌，双击即可在浏览器打开，
 不需要联网，也不需要起本地服务器（file:// 下无法 fetch 本地 CSV，故内嵌）。
 
 用法：
@@ -592,7 +592,7 @@ def main() -> None:
     ap.add_argument("--live", action="store_true", help="强制实时拉取一次快照")
     ap.add_argument("--auto", action="store_true",
                     help="先比对最新交易日，只有数据过期才抓取（推荐日常使用）")
-    ap.add_argument("-o", "--output", default=str(ROOT / "dashboard.html"))
+    ap.add_argument("-o", "--output", default=str(ROOT / "择时-评估体系(权益).html"))
     args = ap.parse_args()
 
     payload = build_payload(live=args.live, auto=args.auto)
@@ -613,7 +613,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>A股估值看板 · 三票分档</title>
+<title>权益配置-三票分档制</title>
 <style>
 :root{
   /* 孔雀绿深色系 */
@@ -931,7 +931,7 @@ footer b{color:var(--tx2)}
 <div class="wrap">
 
 <header>
-  <h1>A股估值看板 · 三票分档</h1>
+  <h1>权益配置-三票分档制</h1>
   <div class="sub">数据至 <b id="asOf">–</b> · 生成于 <b id="gen">–</b> · 序列 <b id="nDays">–</b> 个交易日</div>
 </header>
 

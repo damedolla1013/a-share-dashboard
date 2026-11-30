@@ -15,5 +15,5 @@ if errorlevel 1 (
 )
 echo.
 echo  Step 2/2: opening dashboard ...
-start "" "%~dp0dashboard.html"
+start "" "%~dp0择时-评估体系(权益).html"
 exit /b
