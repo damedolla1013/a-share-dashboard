@@ -298,6 +298,80 @@ def fetch_treasury() -> dict:
     raise RuntimeError(f"国债收益率拉取失败：{last_err}")
 
 
+A_CODES_CACHE = DATA_DIR / "a_codes.txt"
+
+
+def _load_a_codes() -> list[str]:
+    """全A 股票代码列表。缓存 7 天；来源 akshare stock_info_a_code_name（非东财）。"""
+    try:
+        if A_CODES_CACHE.exists() and (time.time() - A_CODES_CACHE.stat().st_mtime) < 7 * 86400:
+            codes = [x.strip() for x in A_CODES_CACHE.read_text(encoding="utf-8").splitlines() if x.strip()]
+            if len(codes) > 4000:
+                return codes
+    except OSError:
+        pass
+    import contextlib
+    import io
+    import akshare as ak
+    with contextlib.redirect_stderr(io.StringIO()):   # 屏蔽 tqdm 进度条
+        d = ak.stock_info_a_code_name()
+    codes = sorted({str(x).zfill(6) for x in d["code"].tolist()})
+    try:
+        A_CODES_CACHE.write_text("\n".join(codes), encoding="utf-8")
+    except OSError:
+        pass
+    return codes
+
+
+def fetch_below_tencent() -> dict:
+    """腾讯批量取全A 报价自算破净率 —— 当天可得，不受乐咕「次日更新」限制。
+
+    口径与文档一致：破净=0<PB<1；PB<0（负净资产）与 PB=0（停牌/无报价）均剔除。
+    与乐咕同一日对比：相差约 0.03 个百分点（584/5166 vs 589/5224）。
+    返回字段与 fetch_below_legulegu 兼容：below_pct / valid / below_count / date / src。
+    """
+    codes = _load_a_codes()
+    if len(codes) < 4000:
+        raise RuntimeError(f"全A 代码仅 {len(codes)} 只，异常")
+    sess = requests.Session(); sess.trust_env = False
+    sess.headers.update({"User-Agent": UA, "Referer": "https://gu.qq.com/"})
+
+    def q(c: str) -> str:
+        if c.startswith(("6", "9")):
+            return "sh" + c
+        if c.startswith(("8", "4")):
+            return "bj" + c
+        return "sz" + c
+
+    pbs: dict[str, float] = {}
+    for i in range(0, len(codes), 100):
+        batch = codes[i:i + 100]
+        try:
+            resp = sess.get("https://qt.gtimg.cn/q=" + ",".join(q(c) for c in batch), timeout=20)
+            resp.encoding = "gbk"
+        except requests.RequestException:
+            continue
+        for line in resp.text.strip().split("\n"):
+            parts = line.split("~")
+            if len(parts) <= 46:
+                continue
+            code = parts[2].strip()
+            try:
+                pb = float(parts[46])
+            except (TypeError, ValueError):
+                continue
+            if pb > 0:
+                pbs[code] = pb
+    if len(pbs) < 2000:
+        raise RuntimeError(f"腾讯破净率样本仅 {len(pbs)} 只，异常")
+    below = sum(1 for v in pbs.values() if v < 1)
+    total = len(pbs)
+    pct = below / total * 100
+    print(f"  [腾讯] 破净率 {below}/{total} = {pct:.4f}%（自算·全A实时快照）", flush=True)
+    return {"below_pct": round(pct, 4), "valid": total,
+            "below_count": below, "date": today_cn(), "src": "腾讯自算"}
+
+
 def fetch_below_legulegu_series() -> dict[str, dict]:
     """取乐咕全A 破净率【完整日频历史】，用于补数。
 

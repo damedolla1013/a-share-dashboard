@@ -438,10 +438,14 @@ def _refresh(P, cal: list[str]) -> dict:
             hs_stocks = P.fetch(P.FS_HS300, "沪深300")
         tb = P.fetch_treasury()
         hs_c = P.compute(hs_stocks, "沪深300")
-        # 破净率改走乐咕（1 次请求），不再翻东财全A 60 页。
-        # 传入目标交易日做校验：乐咕未更新到该日则抛错，拒绝把旧数据写进序列。
+        # 破净率：优先腾讯批量自算（全A 实时快照，当天即可得，不受乐咕「次日更新」限制）；
+        # 腾讯失败时才降级乐咕（乐咕须已更新到目标交易日，否则抛错拒绝写旧数据）。
         _target = last_complete_trading_day(cal) or tb["date"]
-        all_c = P.fetch_below_legulegu(_target)
+        try:
+            all_c = P.fetch_below_tencent()
+        except Exception as bte:
+            print(f"  [降级] 腾讯破净率失败（{type(bte).__name__}: {str(bte)[:80]}），改用乐咕 …", flush=True)
+            all_c = P.fetch_below_legulegu(_target)
         ttm = P.compute_erp_ttm(hs_stocks)
         ey = ttm["ey"] if ttm else hs_c["earnings_yield"]
     finally:
