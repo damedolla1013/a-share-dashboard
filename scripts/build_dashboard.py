@@ -324,23 +324,124 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
 
 
 
+def detect_gaps(P=None) -> list[str]:
+    """检测三条序列相对交易日历的空洞（返回需补的交易日列表）。
+
+    交易日来源：新浪日历（非东财，封锁期间也能用）；18:00 前的当天
+    视为盘中、不计入缺失（与 last_complete_trading_day 同口径）。
+    """
+    import akshare as ak
+    cal = [str(x) for x in ak.calendar_trade_date_hist_sina()["trade_date"].tolist()]
+    today = today_cn()
+    if today in cal and now_cn().time() < MARKET_CLOSE:
+        cal = [d for d in cal if d < today]
+    cal = [d for d in cal if d <= today]
+
+    files = ["hs300_pb_history.csv", "all_a_below_history.csv", "hs300_erp_history.csv"]
+    sets = []
+    for f in files:
+        path = DATA / f
+        if not path.exists():
+            return []
+        with path.open("r", encoding="utf-8-sig") as fh:
+            sets.append({r["date"] for r in csv.DictReader(fh)})
+    start = max(min(x) for x in sets)
+    relevant = [d for d in cal if d >= start]
+    return [d for d in relevant if any(d not in x for x in sets)]
+
+
+def backfill_gaps(P, missing: list[str]) -> int:
+    """重建缺失日的 PB/ERP/破净率；只补缺失日，已有点一条不动。
+
+    用中证成分股 + 腾讯快照拿当前股本，push2his K线 + 财报 BPS 回溯
+    历史价格/净资产，重算后只 upsert 缺失的那几天。
+    返回成功补入的天数。失败抛异常，由调用方捕获并次日重试。
+    """
+    if not missing:
+        return 0
+    print(f"  [补数] 检测到 {len(missing)} 个空洞：{missing[:5]}…", flush=True)
+    # K线可用性探测：东财 push2his 或 腾讯 ifzq 任一通即可补数。
+    # 腾讯K线已做降级（pb_snapshot._pick_kline_source），这里只需确认至少一路可用。
+    src = P._pick_kline_source()
+    if src == "tx":
+        # 再快速确认腾讯K线真能取到目标日收盘价
+        probe = P._tx_kline("sh600519", missing[0].replace("-", "")[:8])
+        if not probe:
+            print("  [补数] 腾讯K线探测失败，跳过补数，明日自动重试", flush=True)
+            return 0
+        print(f"  [补数] 使用腾讯K线（东财被封），目标日样本 {len(probe)} 条", flush=True)
+    else:
+        print("  [补数] 使用东财 push2his K线", flush=True)
+    hs_stocks = P.fetch_hs300_tencent()
+    hs_codes = {s.code for s in hs_stocks}
+    years = max(1, (now_cn().date() - datetime.strptime(missing[0], "%Y-%m-%d").date()).days // 365 + 1)
+
+    # --- 破净率：乐咕全历史（1 次请求，不依赖东财全A clist）---
+    below_map = {}
+    try:
+        below_map = P.fetch_below_legulegu_series()
+    except Exception as be:
+        print(f"  [补数] 乐咕破净率全历史失败（{type(be).__name__}）", flush=True)
+
+    # --- PB / ERP：用沪深300成分股 + K线 + 财报重建（只依赖 push2his，已探测通）---
+    # 不再调 P.fetch(FS_ALL_A) —— 全A clist 是被封接口，且破净率已由乐咕提供。
+    rows = P.build_history(hs_stocks, years, verbose=False)
+    pb_map = {r["date"]: r for r in rows}
+    erp_map = {}
+    try:
+        _, er = P.build_extra_history(hs_stocks, hs_codes, years=years, verbose=False)
+        erp_map = {r["date"]: r for r in er}
+    except Exception as ee:
+        print(f"  [补数] ERP 重建失败（{type(ee).__name__}: {str(ee)[:100]}）", flush=True)
+
+    n_done = 0
+    for day in missing:
+        r = pb_map.get(day)
+        if not r:
+            continue
+        _upsert_rows(DATA / "hs300_pb_history.csv",
+                     ["date", "weighted_pb", "n", "sum_mcap", "sum_equity"],
+                     {"date": day, "weighted_pb": round(r["weighted_pb"], 6),
+                      "n": r["n"], "sum_mcap": round(r["sum_mcap"], 2),
+                      "sum_equity": round(r["sum_equity"], 2)})
+        br = below_map.get(day)
+        if br:
+            _upsert_rows(DATA / "all_a_below_history.csv",
+                         ["date", "below_pct", "n", "n_below"],
+                         {"date": day, "below_pct": round(br["below_pct"], 4),
+                          "n": br["n"], "n_below": br["n_below"]})
+        er = erp_map.get(day)
+        if er:
+            _upsert_rows(DATA / "hs300_erp_history.csv",
+                         ["date", "ey", "y10", "erp", "n", "pe"], er)
+        n_done += 1
+    print(f"  [补数] 完成 {n_done}/{len(missing)} 天", flush=True)
+    return n_done
+
+
 def _refresh(P, cal: list[str]) -> dict:
     """抓一次实时快照，并把结果增量写入三条历史序列。"""
     # 注意：不要为了提速把请求间隔压到 0.3s。
-    # 东财对高频访问会按 IP 做临时封锁（表现为连接被直接掐断），
-    # 一次全A 抓取就是 60 页请求，压到 0.3s 极易触发封锁，
-    # 反而一次都拿不到。这里保持保守间隔（pb_snapshot 默认 1.0s / 批次 1.5s）。
+    # 沪深300 快照仍走东财（3 页，实测稳定）；破净率已改走乐咕（1 次请求），
+    # 不再翻东财全A 60 页，从根上避开请求数风控。
     old_interval = getattr(P, "REQUEST_INTERVAL", 1.0)
     old_batch = getattr(P, "BATCH_INTERVAL", 1.5)
     P.REQUEST_INTERVAL = max(old_interval, 1.0)
     P.BATCH_INTERVAL = max(old_batch, 1.5)
     try:
-        print("  拉取沪深300 与全A 快照 …", flush=True)
-        hs_stocks = P.fetch(P.FS_HS300, "沪深300")
-        all_stocks = P.fetch(P.FS_ALL_A, "全A")
+        print("  拉取沪深300 快照（腾讯主源）+ 乐咕破净率 …", flush=True)
+        # 腾讯为主源（0.05s/300只，无请求数风控）；失败降级东财 clist。
+        try:
+            hs_stocks = P.fetch_hs300_tencent()
+        except Exception as te:
+            print(f"  [降级] 腾讯取数失败（{type(te).__name__}: {str(te)[:100]}），改走东财 clist …", flush=True)
+            hs_stocks = P.fetch(P.FS_HS300, "沪深300")
         tb = P.fetch_treasury()
         hs_c = P.compute(hs_stocks, "沪深300")
-        all_c = P.compute(all_stocks, "全 A 股")
+        # 破净率改走乐咕（1 次请求），不再翻东财全A 60 页。
+        # 传入目标交易日做校验：乐咕未更新到该日则抛错，拒绝把旧数据写进序列。
+        _target = last_complete_trading_day(cal) or tb["date"]
+        all_c = P.fetch_below_legulegu(_target)
         ttm = P.compute_erp_ttm(hs_stocks)
         ey = ttm["ey"] if ttm else hs_c["earnings_yield"]
     finally:
@@ -489,13 +590,17 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         recs = P.load_readings()
         if recs:
             r = recs[-1]
-            latest.update({
-                "pb": r.get("pb", latest["pb"]),
-                "below": r.get("below", latest["below"]),
-                "erp": r.get("erp", latest["erp"]),
-                "src": f"记录 {r['date']}",
-                "date": r["date"],
-            })
+            # 只用在记录日期 >= 序列末日时覆盖；陈旧的 readings.jsonl 不应把
+            # 已更新到最新交易日的序列读数回退到旧值（如补数后序列到 11/30、
+            # readings 仍停在 11/29 的情况）。
+            if r.get("date", "") >= latest["date"]:
+                latest.update({
+                    "pb": r.get("pb", latest["pb"]),
+                    "below": r.get("below", latest["below"]),
+                    "erp": r.get("erp", latest["erp"]),
+                    "src": f"记录 {r['date']}",
+                    "date": r["date"],
+                })
 
     payload["latest"] = latest
 

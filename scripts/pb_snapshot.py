@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import csv
+import hashlib
 import json
 import random
 import statistics
@@ -67,9 +68,17 @@ BLOCK_BACKOFF = [10.0, 20.0, 40.0, 60.0, 60.0]
 FS_HS300 = "b:BK0500"                                              # 沪深300 成分股
 FS_ALL_A = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"     # 沪深京全部 A 股
 
+# 乐咕乐股：全A 破净率现成日频序列（替代东财全A 60 页逐只抓取）
+# token = md5(当天日期)，公开算法；另需页面 meta _csrf + cookie。
+# 接口一次返回 5300+ 天历史，无请求数风控。
+LEGU_PAGE = "https://www.legulegu.com/stockdata/below-net-asset-statistics?marketId=1"
+LEGU_API = "https://www.legulegu.com/api/stock-data/below-net-asset-statistics"
+
 # 历史序列：个股日线（不复权）+ 每股净资产（BPS）
 KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 KLINE_UT = "fa5fd1943c7b386f172d6893dbfba10b"
+# 腾讯历史K线（非东财，抗封锁）：day=不复权，与东财 fqt=0 口径一致
+TX_KLINE = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
 BPS_URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
 BPS_LAG_DAYS = 45        # 财报披露滞后：报告期末 + 45 天才视为可用，避免前视偏差
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -90,6 +99,12 @@ UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
+
+# ---- 腾讯财经（沪深300 快照主源）：0.05s 取 300 只，无请求数风控 ----
+# 字段（~ 分隔）：3=最新价 45=总市值(亿元) 46=PB(TTM) 39=PE(TTM)
+TENCENT_QUOTE = "https://qt.gtimg.cn/q="
+TENCENT_BATCH = 100
+CSINDEX_CONS = "000300"   # 中证官网沪深300 成分股代码
 
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
@@ -283,6 +298,84 @@ def fetch_treasury() -> dict:
     raise RuntimeError(f"国债收益率拉取失败：{last_err}")
 
 
+def fetch_below_legulegu_series() -> dict[str, dict]:
+    """取乐咕全A 破净率【完整日频历史】，用于补数。
+
+    返回 {date: {"below_pct": x, "n": 分母, "n_below": 破净只数}}。
+    一次请求拿 5308 天，不依赖被封的东财全A clist。
+    """
+    import re as _re
+    s = requests.Session(); s.trust_env = False
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    page = s.get(LEGU_PAGE, headers=headers, timeout=20)
+    page.raise_for_status()
+    m = _re.search(r'<meta[^>]+name=["\']_csrf["\'][^>]+content=["\']([^"\']+)', page.text)
+    if not m:
+        m = _re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']_csrf["\']', page.text)
+    csrf = m.group(1) if m else ""
+    token = hashlib.md5(now_cn().date().isoformat().encode("utf-8")).hexdigest()
+    resp = s.get(LEGU_API, params={"marketId": "1", "token": token},
+                 headers={**headers, "X-CSRF-Token": csrf, "Referer": LEGU_PAGE}, timeout=20)
+    resp.raise_for_status()
+    rows = resp.json().get("data") or []
+    out: dict[str, dict] = {}
+    for r in rows:
+        d = r["date"]
+        below, total = int(r["belowNetAsset"]), int(r["totalCompany"])
+        if d and total > 0:
+            out[d] = {"date": d, "below_pct": round(below / total * 100, 4),
+                      "n": total, "n_below": below}
+    if len(out) < 1000:
+        raise RuntimeError(f"乐咕全历史仅 {len(out)} 条，异常")
+    print(f"  [乐咕] 破净率全历史 {len(out)} 条（{min(out)} ~ {max(out)}）", flush=True)
+    return out
+
+
+def fetch_below_legulegu(target_date: str | None = None) -> dict:
+    """从乐咕乐股取全A 破净率，返回与 compute() 兼容的精简字典。
+
+    返回字段: below_pct / valid / below_count / date / src
+    日期校验：若 target_date 指定且接口无该日数据，抛 RuntimeError（不入库旧数据）。
+    """
+    s = requests.Session(); s.trust_env = False
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    # 1) 页面取 cookie + CSRF
+    page = s.get(LEGU_PAGE, headers=headers, timeout=20)
+    page.raise_for_status()
+    import re as _re
+    m = _re.search(r'<meta[^>]+name=["\']_csrf["\'][^>]+content=["\']([^"\']+)', page.text)
+    if not m:
+        m = _re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']_csrf["\']', page.text)
+    csrf = m.group(1) if m else ""
+    # 2) token = md5(当天日期)
+    token = hashlib.md5(now_cn().date().isoformat().encode("utf-8")).hexdigest()
+    # 3) 取序列
+    resp = s.get(LEGU_API, params={"marketId": "1", "token": token},
+                 headers={**headers, "X-CSRF-Token": csrf, "Referer": LEGU_PAGE}, timeout=20)
+    resp.raise_for_status()
+    payload = resp.json()
+    rows = payload.get("data") or []
+    if not rows:
+        raise RuntimeError("乐咕破净率接口返回空数据")
+    by_date = {r["date"]: r for r in rows}
+    if target_date:
+        if target_date not in by_date:
+            latest = max(by_date)
+            raise RuntimeError(
+                f"乐咕数据未更新到 {target_date}（最新 {latest}），拒绝入库旧数据")
+        r = by_date[target_date]
+    else:
+        r = max(by_date.values(), key=lambda x: x["date"])
+    below = int(r["belowNetAsset"]); total = int(r["totalCompany"])
+    if total <= 0:
+        raise RuntimeError(f"乐咕 {r['date']} 分母异常: {total}")
+    pct = below / total * 100
+    print(f"  [乐咕] {r['date']} 破净 {below}/{total} = {pct:.4f}% "
+          f"（来源 legulegu.com，替代全A 60 页）", flush=True)
+    return {"below_pct": round(pct, 4), "valid": total,
+            "below_count": below, "date": r["date"], "src": "乐咕乐股"}
+
+
 def fetch(fs: str, label: str) -> list[StockPB]:
     """翻页拉取指定板块 / 全市场的 PB 明细，按代码去重。"""
     rows: dict[str, StockPB] = {}
@@ -329,6 +422,55 @@ def fetch(fs: str, label: str) -> list[StockPB]:
     return sorted(rows.values(), key=lambda s: s.code)
 
 
+def fetch_hs300_tencent() -> list[StockPB]:
+    """从腾讯财经取沪深300 成分股快照（主源，替代被封的东财 clist）。
+
+    成分股来自中证官网（非东财， stabler）；行情走 qt.gtimg.cn，
+    3 批 × 100 只约 0.05s，实测与东财 f23 口径 PB 一致（差 <0.3%）。
+    失败时抛异常，由调用方降级到东财 fetch(FS_HS300)。
+    """
+    import akshare as ak
+    cons = ak.index_stock_cons_csindex(symbol=CSINDEX_CONS)
+    codes = sorted(set(cons["成分券代码"].astype(str).str.zfill(6)))
+    if len(codes) < 250:
+        raise RuntimeError(f"中证成分股仅 {len(codes)} 只，异常")
+
+    def tx(c: str) -> str:
+        return ("sh" if c.startswith("6") else "sz") + c
+
+    sess = requests.Session()
+    sess.trust_env = False
+    sess.headers.update({"User-Agent": UA, "Referer": "https://gu.qq.com/"})
+    rows: dict[str, StockPB] = {}
+    for i in range(0, len(codes), TENCENT_BATCH):
+        batch = codes[i:i + TENCENT_BATCH]
+        resp = sess.get(TENCENT_QUOTE + ",".join(tx(c) for c in batch), timeout=20)
+        resp.encoding = "gbk"
+        for line in resp.text.strip().split("\n"):
+            p = line.split("~")
+            if len(p) <= 46:
+                continue
+            code = p[2].strip()
+            if not code:
+                continue
+            def num(x):
+                try:
+                    return float(x)
+                except (TypeError, ValueError):
+                    return None
+            mcap_yi = num(p[45])       # 亿元
+            rows[code] = StockPB(
+                code=code, name=p[1].strip(), price=num(p[3]),
+                pb=num(p[46]), pe=num(p[39]),
+                mcap=(mcap_yi * 1e8) if mcap_yi is not None else None,
+                float_mcap=None,       # 腾讯该字段位不确定，留空（compute 会跳过）
+            )
+    if len(rows) < 250:
+        raise RuntimeError(f"腾讯只取到 {len(rows)} 只，异常")
+    print(f"  [腾讯] 沪深300 快照 {len(rows)} 只（中证成分股 + qt.gtimg.cn）", flush=True)
+    return sorted(rows.values(), key=lambda x: x.code)
+
+
 # ---------------------------------------------------------------- 历史序列
 def _secid(code: str) -> str:
     """东财 secid：沪市 1.xxxxxx，深市/北交所 0.xxxxxx"""
@@ -356,12 +498,59 @@ def _get_json(url: str, params: dict, referer: str, batch: bool = False) -> dict
     return None
 
 
+# K线源自动选择：东财 push2his 被封时全局切腾讯，避免每只股票重试 34s。
+_KLINE_SOURCE: str | None = None   # None=未探测, "em"=东财, "tx"=腾讯
+
+def _pick_kline_source() -> str:
+    global _KLINE_SOURCE
+    if _KLINE_SOURCE is not None:
+        return _KLINE_SOURCE
+    s = requests.Session(); s.trust_env = False
+    try:
+        r = s.get(KLINE_URL, params={
+            "secid": "1.000300", "ut": KLINE_UT,
+            "fields1": "f1,f2", "fields2": "f51,f53",
+            "klt": 101, "fqt": 0, "beg": "20261120", "end": "20261130", "lmt": 5,
+        }, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"}, timeout=5)
+        _KLINE_SOURCE = "em" if (r.json().get("data") or {}).get("klines") else "tx"
+    except Exception:
+        _KLINE_SOURCE = "tx"
+    print(f"  [K线源] 自动选择: {'东财 push2his' if _KLINE_SOURCE=='em' else '腾讯 ifzq（东财被封）'}", flush=True)
+    return _KLINE_SOURCE
+
+
+def _tx_kline(tx_code: str, beg: str) -> dict[str, float]:
+    """腾讯不复权日线 {日期: 收盘价}。beg=YYYYMMDD。"""
+    b = beg[:4] + "-" + beg[4:6] + "-" + beg[6:8]
+    end = now_cn().strftime("%Y-%m-%d")
+    resp = requests.get(TX_KLINE, params={"param": f"{tx_code},day,{b},{end},2000"},
+                        headers={"User-Agent": UA}, timeout=20)
+    blob = (resp.json().get("data") or {}).get(tx_code) or {}
+    out = {}
+    for row in blob.get("day") or []:
+        if len(row) >= 3:
+            try:
+                out[row[0]] = float(row[2])
+            except (ValueError, TypeError):
+                continue
+    return out
+
+
 def fetch_kline(code: str, beg: str) -> dict[str, float]:
-    """个股日线（不复权 fqt=0），返回 {日期: 收盘价}。
+    """个股日线（不复权），返回 {日期: 收盘价}。东财被封时自动切腾讯。
 
     不复权是关键：PB_t = 不复权收盘价_t / 当期每股净资产_t，
     两者都是"当时时点"的真实数值，口径自洽；用前复权会引入分红漂移。
     """
+    src = _pick_kline_source()
+    if src == "tx":
+        tx = ("sh" if code.startswith(("6", "9")) else "sz") + code
+        out = _tx_kline(tx, beg)
+        if out:
+            globals().setdefault("_TX_KLINE_FALLBACK", 0)
+            globals()["_TX_KLINE_FALLBACK"] += 1
+        return out
+
     payload = _get_json(KLINE_URL, {
         "secid": _secid(code), "ut": KLINE_UT,
         "fields1": "f1,f2,f3,f4,f5,f6",
@@ -517,7 +706,15 @@ def today_cn() -> str:
 
 
 def fetch_trading_calendar(beg: str) -> list[str]:
-    """用沪深300 指数日线取交易日历。"""
+    """交易日历；东财被封时切腾讯沪深300指数日线。"""
+    src = _pick_kline_source()
+    if src == "tx":
+        b = beg[:4] + "-" + beg[4:6] + "-" + beg[6:8]
+        end = now_cn().strftime("%Y-%m-%d")
+        resp = requests.get(TX_KLINE, params={"param": f"sh000300,day,{b},{end},2000"},
+                            headers={"User-Agent": UA}, timeout=20)
+        rows = ((resp.json().get("data") or {}).get("sh000300") or {}).get("day") or []
+        return [row[0] for row in rows if row]
     payload = _get_json(KLINE_URL, {
         "secid": "1.000300", "ut": KLINE_UT,
         "fields1": "f1,f2,f3,f4,f5,f6",

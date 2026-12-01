@@ -155,6 +155,16 @@ def run_once() -> bool:
     """跑一轮刷新。返回 True 表示数据已更新到最新交易日。"""
     try:
         import pb_snapshot as P
+        # 先检测并回补历史空洞（有洞补、无洞跳过）；失败不阻断当日常规抓取。
+        try:
+            gaps = B.detect_gaps(P)
+            if gaps:
+                B.backfill_gaps(P, gaps)
+            else:
+                log("  空洞检测：三条序列完整，无需补数")
+        except Exception as ge:
+            log(f"  [警告] 空洞补数失败（{type(ge).__name__}: {str(ge)[:120]}），继续常规刷新")
+
         cal = B.fetch_calendar(P)
         target = B.last_complete_trading_day(cal)
         cached = B._last_cached_date()
