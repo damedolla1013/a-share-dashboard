@@ -847,21 +847,9 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
     radial-gradient(540px 320px at 4% -24%,rgba(107,195,209,.30) 0%,rgba(107,195,209,.07) 48%,transparent 74%),
     linear-gradient(158deg,#134c57 0%,#0a323d 54%,#06222e 100%);
   filter:blur(11px)}
-.hero .box.main .k{color:#9fd9e4}
-.hero .box.main .meta,.hero .box.main .click-hint{color:#8fb9c3}
-/* 羽化轮廓：把一圈渐变环做高斯模糊，边界自然过渡、肉眼看不到线 */
-.hero .box.main::after{
-  content:'';position:absolute;inset:-1px;border-radius:23px;pointer-events:none;
-  padding:3px;
-  background:linear-gradient(165deg,
-    rgba(168,225,235,.90) 0%,rgba(107,195,209,.12) 36%,
-    rgba(107,195,209,.22) 64%,rgba(168,225,235,.70) 100%);
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
-  -webkit-mask-composite:xor;
-  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
-  mask-composite:exclude;
-  filter:blur(7px);
-  opacity:.95}
+.hero .box.main .k{color:#f2fbff;font-size:15.5px;font-weight:800;letter-spacing:1.3px}
+.hero .box.main .meta{color:#eaf7fb;font-size:15px;font-weight:600}
+.hero .box.main .click-hint{color:#cfe8ee;font-size:13.5px;font-weight:500;opacity:1}
 .k{font-size:13px;color:var(--tx2);font-weight:600;letter-spacing:1px;margin-bottom:4px}
 .v{font-family:var(--song);font-weight:700;line-height:1.15}
 .v.big{font-size:50px;letter-spacing:-.5px;color:#ff5252;font-weight:900;
