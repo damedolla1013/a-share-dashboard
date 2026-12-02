@@ -833,14 +833,14 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 /* 主卡：深绿实底 + 左上孔雀绿柔光，大圆角 + 柔化描边，突出但不刺眼 */
 .hero .box.main{
   background:
-    radial-gradient(460px 260px at 6% -18%,rgba(45,212,191,.30) 0%,rgba(45,212,191,.09) 46%,transparent 74%),
-    linear-gradient(155deg,rgba(9,66,59,.96) 0%,rgba(5,46,42,.97) 52%,rgba(3,36,33,.98) 100%);
-  border:1px solid rgba(45,212,191,.20);
+    radial-gradient(520px 300px at 4% -22%,rgba(45,212,191,.22) 0%,rgba(45,212,191,.05) 46%,transparent 72%),
+    linear-gradient(158deg,#073c35 0%,#042a25 52%,#021c1a 100%);
+  border:1px solid rgba(45,212,191,.24);
   border-radius:18px;
   box-shadow:
-    0 14px 34px -16px rgba(0,0,0,.62),
-    0 0 26px -8px rgba(45,212,191,.28),
-    inset 0 1px 0 rgba(255,255,255,.07)}
+    0 16px 36px -18px rgba(0,0,0,.72),
+    0 0 22px -10px rgba(45,212,191,.36),
+    inset 0 1px 0 rgba(255,255,255,.05)}
 /* 顶部一道极淡高光，柔化上边缘 */
 .hero .box.main::before{
   content:'';position:absolute;left:14px;right:14px;top:0;height:1px;
