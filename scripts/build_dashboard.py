@@ -832,19 +832,22 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
   box-shadow:0 1px 2px rgba(0,0,0,.18)}
 /* 主卡：深绿实底 + 左上孔雀绿柔光，大圆角 + 柔化描边，突出但不刺眼 */
 .hero .box.main{
+  /* 取色系 #6BC3D1（青蓝 188°）：深青蓝实底 + 同色柔光，与页面孔雀绿同族但更清亮 */
   background:
-    radial-gradient(520px 300px at 4% -22%,rgba(45,212,191,.22) 0%,rgba(45,212,191,.05) 46%,transparent 72%),
-    linear-gradient(158deg,#073c35 0%,#042a25 52%,#021c1a 100%);
-  border:1px solid rgba(45,212,191,.24);
+    radial-gradient(540px 320px at 4% -24%,rgba(107,195,209,.26) 0%,rgba(107,195,209,.06) 48%,transparent 74%),
+    linear-gradient(158deg,#14505c 0%,#0b3540 54%,#062430 100%);
+  border:1px solid rgba(107,195,209,.30);
   border-radius:18px;
   box-shadow:
     0 16px 36px -18px rgba(0,0,0,.72),
-    0 0 22px -10px rgba(45,212,191,.36),
-    inset 0 1px 0 rgba(255,255,255,.05)}
+    0 0 24px -10px rgba(107,195,209,.40),
+    inset 0 1px 0 rgba(255,255,255,.07)}
+.hero .box.main .k{color:#9fd9e4}
+.hero .box.main .meta,.hero .box.main .click-hint{color:#8fb9c3}
 /* 顶部一道极淡高光，柔化上边缘 */
 .hero .box.main::before{
   content:'';position:absolute;left:14px;right:14px;top:0;height:1px;
-  background:linear-gradient(90deg,transparent,rgba(126,224,206,.55),transparent)}
+  background:linear-gradient(90deg,transparent,rgba(160,222,232,.6),transparent)}
 .k{font-size:13px;color:var(--tx2);font-weight:600;letter-spacing:1px;margin-bottom:4px}
 .v{font-family:var(--song);font-weight:700;line-height:1.15}
 .v.big{font-size:50px;letter-spacing:-.5px;color:#ff5252;font-weight:900;
