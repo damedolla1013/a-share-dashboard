@@ -1874,8 +1874,6 @@ function render(){
   $('actTitle').style.color = r.doAct ? 'var(--ok)' : 'var(--tx)';
   $('actDesc').textContent = r.actDesc;
   $('tblAct').innerHTML = [
-    ['月末评估', '本月最后交易日 ' + r.mEnd + '，' + (r.lookback ? '查询日' : '今日') + ' ' + r.today,
-      r.isMonthEnd ? '✅ 窗口内' : '❌ 非月末'],
     [r.lookback ? '前日档位' : '跨档判断',
       (r.prev ? D.rules[r.prev.tier - 1].label : '无记录') + ' → ' + D.rules[r.main.tier - 1].label,
       r.crossTier ? '✅ 跨档' : '❌ 同档'],
