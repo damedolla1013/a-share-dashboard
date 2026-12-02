@@ -1933,8 +1933,8 @@ function render(){
   $('nowBelow').textContent = fmt(r.below, 2) + '%';
   $('nowErp').textContent = fmt(r.erp, 2) + '%';
   drawMini('chartBelow', D.below, r.below, '#f0b429', '%');
-  // ERP 单独走蓝色系（#60a5fa）：折线、网格、中位虚线一体换色，与页面其它图表/表格的青绿线条区分开
-  drawMini('chartErp', D.erp, r.erp, '#60a5fa', '%', undefined, undefined, '#60a5fa');
+  // ERP 单独走橙色系（#fb923c）：折线、网格、中位虚线一体换色，与页面其它青绿线条区分开
+  drawMini('chartErp', D.erp, r.erp, '#fb923c', '%', undefined, undefined, '#fb923c');
 
   // 格雷厄姆指数（全宽图，宽 900 与主图一致）
   const gv = D.graham || [];
