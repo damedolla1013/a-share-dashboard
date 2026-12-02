@@ -210,13 +210,10 @@ def load_positions() -> list[dict]:
 
 
 def ensure_positions_file(default_pos: float) -> None:
+    """确保真实仓位台账存在。只写表头，不预置任何仓位——无记录即视为「空」。"""
     if not POSITIONS.exists():
         DATA.mkdir(parents=True, exist_ok=True)
-        POSITIONS.write_text(
-            "date,position,note\n"
-            "2026-11-29,30.0,初始仓位（示例行，请按实际修改）\n",
-            encoding="utf-8-sig",
-        )
+        POSITIONS.write_text("date,position,note\n", encoding="utf-8-sig")
 
 
 def _window_pct(dates: list[str], vals: list[float], i: int, years: int) -> tuple[float, int]:
@@ -277,8 +274,9 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
 
     m_end = _last_trading_day_of_month(dates[i])
     is_month_end = dates[i] >= m_end
-    dev = actual_pos - target
-    need_revert = abs(dev) > P.DEV_BAND
+    # 3A：没有真实仓位时不做偏离判断，只按「跨档」决定是否动作
+    dev = None if actual_pos is None else actual_pos - target
+    need_revert = False if dev is None else abs(dev) > P.DEV_BAND
 
     reasons = []
     if cross:
@@ -289,13 +287,18 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
 
     if not is_month_end:
         action, reason = "不动作", f"非月末评估窗口（本月最后交易日 {m_end}）"
+    elif actual_pos is None:
+        action, reason = "不动作", "未填写真实仓位，不做偏离判断（仅看跨档）"
     elif not reasons:
         action, reason = "不动作", f"未跨档且偏离在 {P.DEV_BAND}% 内，档内不操作"
     else:
         action, reason = "执行", "；".join(reasons)
 
-    step = max(-P.MAX_STEP, min(P.MAX_STEP, target - actual_pos))
-    new_pos = actual_pos + step if action == "执行" else actual_pos
+    if actual_pos is None:
+        step, new_pos = None, None
+    else:
+        step = max(-P.MAX_STEP, min(P.MAX_STEP, target - actual_pos))
+        new_pos = actual_pos + step if action == "执行" else actual_pos
 
     return {
         "date": dates[i],
@@ -312,12 +315,12 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
         "vote_rule": vote_rule,
         "target": round(target, 1),
         "cap": cap,
-        "position_actual": round(actual_pos, 1),
-        "position_after": round(new_pos, 1),
+        "position_actual": None if actual_pos is None else round(actual_pos, 2),
+        "position_after": None if new_pos is None else round(new_pos, 2),
         "is_month_end": is_month_end,
         "prev_tier": prev_tier,
         "cross_tier": cross,
-        "deviation": round(dev, 1),
+        "deviation": None if dev is None else round(dev, 1),
         "action": action,
         "reason": reason,
     }
@@ -513,6 +516,33 @@ def _refresh(P, cal: list[str]) -> dict:
             "date": day if not intraday else today}
 
 
+def rebuild_records(P, dates: list[str], pb: list[float], below: list[float],
+                    erp: list[float], daily: list[int], positions: list[dict]) -> int:
+    """按当前参数重算 records.jsonl 中【已存在】的记录（不新增日期）。
+
+    实际仓位按 as-of 取「该日期及之前最近一条」；没有则视为无仓位（3A）。
+    """
+    recs = load_records()
+    if not recs:
+        return 0
+    idx = {d: i for i, d in enumerate(dates)}
+    pos_sorted = sorted(positions, key=lambda x: x["date"])
+    n = 0
+    for rec in recs:
+        d = rec.get("date")
+        i = idx.get(d)
+        if i is None:
+            continue
+        ap = None
+        for item in pos_sorted:
+            if item["date"] <= d:
+                ap = item["position"]
+        dec = compute_decision(P, dates, pb, below, erp, daily, i, cap=75.0, actual_pos=ap)
+        upsert_record(dec)
+        n += 1
+    return n
+
+
 def build_payload(live: bool = False, auto: bool = False) -> dict:
     import pb_snapshot as P
 
@@ -616,15 +646,25 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
     # ---- 决策记录：每个交易日写一条，落 records.jsonl（跨设备可读）
     ensure_positions_file(P.DEFAULT_POSITION)
     positions = load_positions()
-    actual_pos = positions[-1]["position"] if positions else P.DEFAULT_POSITION
+    # 只取「最新日期」的一条作为实际仓位；没有则为空（3A）
+    actual_pos = positions[-1]["position"] if positions else None
 
     i_last = len(dates) - 1
     dec = compute_decision(P, dates, payload["pb"], payload["below"], payload["erp"],
-                           daily, i_last, cap=45.0, actual_pos=actual_pos)
+                           daily, i_last, cap=75.0, actual_pos=actual_pos)
     is_new = upsert_record(dec)
     print(f"  决策记录：{dec['date']} 档位={dec['label']} "
           f"票数={dec['votes']}/3 目标={dec['target']}% 动作={dec['action']}"
           f"{'（新增）' if is_new else '（已存在，覆盖）'}")
+
+    # 5B：用当前参数（cap=75 + as-of 仓位）重算已有历史记录
+    try:
+        rebuilt = rebuild_records(P, dates, payload["pb"], payload["below"],
+                                  payload["erp"], daily, positions)
+        if rebuilt:
+            print(f"  历史记录重算：{rebuilt} 条")
+    except Exception as exc:                       # noqa: BLE001
+        print(f"  [警告] 历史记录重算失败：{exc}")
 
     payload["records"] = load_records()
     payload["positions"] = positions
@@ -737,7 +777,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   --peacock:#2dd4bf; --peacock-d:#14b8a6; --peacock-l:#5eead4;
   --accent:#2dd4bf; --accent-bg:rgba(45,212,191,.10);
   --ok:#5eead4; --no:#ff8a80; --red:#ff6b6b;
-  --t1:#17c3a2; --t2:#63cf7e; --t3:#f2c231; --t4:#ee9110; --t5:#e5484d;
+  --t1:#17c3a2; --t2:#63cf7e; --t3:#f2c231; --t4:#ff8f8f; --t5:#e5484d;
   /* 宋体 */
   --song:"Songti SC","STSong","SimSun","NSimSun","宋体",serif;
   --mono:"Songti SC","STSong","SimSun","NSimSun",serif;
@@ -778,8 +818,11 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 .hint{font-size:13px;color:var(--tx3);margin-top:6px;line-height:1.7}
 
 /* ---------- 顶部三数 ---------- */
-.hero{display:grid;grid-template-columns:1.6fr 1fr;gap:12px;margin-bottom:14px}
+.hero{display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:14px}
 @media(max-width:760px){.hero{grid-template-columns:1fr}}
+/* 本期动作已移到「本期动作」卡片，此行为其数值头 */
+.act-head{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:10px}
+.act-head .meta{margin-top:0;font-size:13.5px}
 .hero .box{background:linear-gradient(160deg,var(--veil) 0%,var(--veil2) 100%);
   border:1px solid var(--line);border-radius:10px;
   padding:16px 18px;position:relative;overflow:hidden;
@@ -1053,11 +1096,6 @@ footer b{color:var(--tx2)}
     <div class="meta" id="posMeta">–</div>
     <div class="click-hint">点击数字 = 标记为本期已执行</div>
   </div>
-  <div class="box">
-    <div class="k">本期动作</div>
-    <div class="v mid" id="actMain">–</div>
-    <div class="meta" id="actMeta">–</div>
-  </div>
 </div>
 
 <!-- 历史日期查询 -->
@@ -1114,6 +1152,11 @@ footer b{color:var(--tx2)}
       <input id="inOther" type="text" inputmode="decimal" value="0"
              title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
     </div>
+    <div class="field">
+      <label>真实仓位（%）</label>
+      <input id="inRealPos" type="text" inputmode="decimal" value=""
+             title="当前真实权益仓位（%）；支持 =110+(2*5/4) 回车计算，保留两位小数">
+    </div>
   </div>
   <table class="alloc-tbl" style="margin-top:12px">
     <thead><tr>
@@ -1126,7 +1169,13 @@ footer b{color:var(--tx2)}
     <button id="btnConfirm" class="on">确认</button>
   </div>
   <div class="alloc-status" id="allocStatus">–</div>
-  <div class="hint" id="allocHint">三类金额按占三项之和的比例换算；权益仓位比例即为全页「当前权益仓位」，用于本期动作、偏离判断与决策记录。金额留空按 0 计。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。</div>
+  <div class="hint" id="allocHint">「真实仓位」是当前权益仓位的<b>唯一来源</b>，用于本期动作、偏离判断与决策记录；上方三类金额仅用于展示仓位分配比例。未填真实仓位时不做偏离判断（只看跨档）。金额留空按 0 计。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。</div>
+  <div class="hint" style="margin-top:14px;letter-spacing:1px">真实仓位记录（按最新交易日）</div>
+  <table class="alloc-tbl" style="margin-top:8px">
+    <thead><tr><th style="width:55%">日期</th><th>当前权益仓位</th></tr></thead>
+    <tbody id="realPosRows"><tr><td colspan="2" style="color:var(--tx3)">暂无记录</td></tr></tbody>
+  </table>
+  <div class="alloc-status" id="posCsvHint" style="display:none"></div>
 </div>
 
 <!-- 三窗口 -->
@@ -1220,6 +1269,10 @@ footer b{color:var(--tx2)}
 <!-- 动作 -->
 <div class="card">
   <div class="card-h"><h2>本期动作</h2><span class="badge">月末看 · 跨档动 · ≤5%</span></div>
+  <div class="act-head">
+    <div class="v mid" id="actMain">–</div>
+    <div class="meta" id="actMeta">–</div>
+  </div>
   <div class="action" id="actBox">
     <div>
       <div class="at" id="actTitle">–</div>
@@ -1283,8 +1336,9 @@ const $ = id => document.getElementById(id);
 const fmt = (v, n) => (v === null || v === undefined || isNaN(v)) ? '–' : v.toFixed(n);
 
 /* ---------- 本机状态：仓位确认 / 决策记录删除 ---------- */
-const LS_ALLOC = 'ashare_alloc_v1';
-const LS_DEL   = 'ashare_rec_deleted_v1';
+const LS_ALLOC   = 'ashare_alloc_v1';
+const LS_DEL     = 'ashare_rec_deleted_v1';
+const LS_REALPOS = 'ashare_realpos_v1';
 let allocConfirmed = false;      // false=草稿，true=已确认（写入决策记录「实际」列）
 let allocSavedAt   = null;
 let recDeleted     = new Set();  // 编辑模式删除的记录日期
@@ -1552,6 +1606,39 @@ function equityRatio(){
   const a = allocAmounts();
   return a.sum > 0 ? a.eq / a.sum * 100 : 0;
 }
+
+/* ---------- 真实仓位（当前权益仓位的唯一来源） ---------- */
+let realPosLocal = [];           // 本机已确认但未落盘的行 [{date, position}]
+
+function latestTradingDay(){ return D.dates[D.dates.length - 1]; }
+
+function realPosHistory(){
+  const map = new Map();
+  (D.positions || []).forEach(p => {
+    if (p && p.date && p.position != null)
+      map.set(p.date, { date: p.date, position: Number(p.position), saved: true });
+  });
+  realPosLocal.forEach(p => map.set(p.date, { date: p.date, position: Number(p.position), saved: false }));
+  return Array.from(map.values()).sort((a, b) => a.date < b.date ? -1 : 1);
+}
+
+function currentRealPos(){
+  const v = parseFloat($('inRealPos').value);
+  return isFinite(v) ? v : null;
+}
+
+function renderRealPos(){
+  const tb = $('realPosRows');
+  if (!tb) return;
+  const rows = realPosHistory();
+  if (!rows.length){
+    tb.innerHTML = '<tr><td colspan="2" style="color:var(--tx3)">暂无记录</td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.slice().reverse().map(p =>
+    '<tr><td>' + p.date + '</td><td><span class="v">' + fmt(p.position, 2) + '%</span>' +
+    (p.saved ? '' : '<span class="cap">未落盘</span>') + '</td></tr>').join('');
+}
 function renderAlloc(){
   const a = allocAmounts();
   const pct = a.sum > 0 ? [a.eq, a.ne, a.ot].map(v => v / a.sum * 100) : [0, 0, 0];
@@ -1573,8 +1660,8 @@ function decide(){
   const pb = parseFloat($('inPb').value);
   const below = parseFloat($('inBelow').value);
   const erp = parseFloat($('inErp').value);
-  const pos = equityRatio();               // 当前权益仓位 = 仓位比例分配算出的权益占比
-  const cap = 1000;                        // 实操上限已取消：不再压制表内落点
+  const pos = currentRealPos();            // 当前权益仓位 = 真实仓位（未填为 null）
+  const cap = 75;                          // 上限 = 规则表最高档（深度低估 75%）
   const today = activeDate();              // 查询日或最新日
   const capEff = cap;
 
@@ -1610,8 +1697,8 @@ function decide(){
   const pTier = prevDayTier(today);
   const prev = pTier ? { tier: pTier } : null;
   const crossTier = !prev || prev.tier !== main.tier;
-  const dev = pos - target;
-  const needRevert = Math.abs(dev) > D.devBand;
+  const dev = pos === null ? null : pos - target;
+  const needRevert = dev === null ? false : Math.abs(dev) > D.devBand;
 
   const reasons = [];
   if (crossTier) reasons.push('跨档（' + (prev ? D.rules[prev.tier - 1].label : '无记录') + ' → ' + D.rules[main.tier - 1].label + '）');
@@ -1622,11 +1709,11 @@ function decide(){
   else if (!reasons.length){ actTitle = '不动作'; actDesc = '未跨档且偏离在 ' + D.devBand + '% 内，档内不操作'; }
   else { doAct = true; actTitle = '执行'; actDesc = reasons.join('；'); }
 
-  const delta = target - pos;
-  const step = Math.max(-D.maxStep, Math.min(D.maxStep, delta));
-  const newPos = doAct ? pos + step : pos;
-  const remain = target - newPos;
-  const periods = delta === 0 ? 0 : Math.ceil(Math.abs(delta) / D.maxStep);
+  const delta = pos === null ? null : target - pos;
+  const step = pos === null ? null : Math.max(-D.maxStep, Math.min(D.maxStep, delta));
+  const newPos = (pos === null || !doAct) ? pos : pos + step;
+  const remain = (pos === null || newPos === null) ? null : target - newPos;
+  const periods = (delta === null || delta === 0) ? 0 : Math.ceil(Math.abs(delta) / D.maxStep);
 
   // 三窗口多数
   const tally = {};
@@ -1644,20 +1731,21 @@ function decide(){
 /* ---------- 渲染 ---------- */
 const TIER_COLOR = {1:'var(--t1)',2:'var(--t2)',3:'var(--t3)',4:'var(--t4)',5:'var(--t5)'};
 // 孔雀绿深底上档位用高亮色，保证对比度
-const TIER_BG = {1:'#17c3a2',2:'#63cf7e',3:'#f2c231',4:'#ee9110',5:'#e5484d'};
+const TIER_BG = {1:'#17c3a2',2:'#63cf7e',3:'#f2c231',4:'#ff8f8f',5:'#e5484d'};
 // 亮底配深字（深孔雀绿），保证色块内文字可读
-const TIER_FG = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#301a00',5:'#fff'};
+const TIER_FG = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#fff'};
 // 历史档位表里「深度高估」按需求用黑字
-const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#301a00',5:'#000000'};
+const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#000000'};
 // 「当前档」整行底色：护眼版
 // 刺眼来自高饱和（原 #63cf7e 饱和 53%），不是亮度。
 // 因此保留色相、把饱和降到 28~40%，做成灰调莫兰迪色；
 // 不用半透明——实测半透明会把底压暗，黑字对比度掉到 3.5:1，不达标。
 // 实测对比度 6.9 / 6.9 / 7.4 / 6.2 / 5.9 :1（≥ WCAG AA 4.5）
-const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#bf9b6b',5:'#c4888a'};
+const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#dca3a3',5:'#c4888a'};
 
 function render(){
   renderAlloc();          // 按三项金额算权益占比并刷新分配表
+  renderRealPos();        // 真实仓位记录表
   const r = decide();
 
   // 头部
@@ -1676,14 +1764,19 @@ function render(){
   $('tierChip').style.color = TIER_FG[r.main.eff];
   $('posMain').innerHTML = fmt(r.target, 0) + '<small>%</small>';
   $('posMeta').textContent = '档位区间 ' + r.band[0] + '–' + r.band[1] +
-    '%，表内落点 ' + fmt(r.tableTarget, 0) + '%（无实操上限）';
+    '%，表内落点 ' + fmt(r.tableTarget, 0) + '%' +
+    (r.tableTarget > r.cap ? '，超过 ' + r.cap + '% 上限，按 ' + r.cap + '%'
+                           : '，上限 ' + r.cap + '%');
 
-  const stepTxt = (r.step >= 0 ? '+' : '') + r.step.toFixed(0) + '%';
-  $('actMain').textContent = r.doAct ? stepTxt : '不动';
-  $('actMain').style.color = r.doAct ? 'var(--ok)' : 'var(--tx3)';
-  $('actMeta').textContent = r.doAct
-    ? '执行后 ' + fmt(r.newPos, 0) + '%（原 ' + fmt(r.pos, 0) + '%）'
-    : (Math.abs(r.step) < 0.05 ? '已在目标' : '若执行 ' + stepTxt + ' → ' + fmt(r.pos + r.step, 0) + '%');
+  const hasPos = (r.pos !== null && r.step !== null);
+  const stepTxt = hasPos ? ((r.step >= 0 ? '+' : '') + r.step.toFixed(0) + '%') : '–';
+  $('actMain').textContent = hasPos ? (r.doAct ? stepTxt : '不动') : '–';
+  $('actMain').style.color = (hasPos && r.doAct) ? 'var(--ok)' : 'var(--tx3)';
+  $('actMeta').textContent = !hasPos
+    ? '未填真实仓位：不做偏离判断（仅看跨档），填入后自动计算'
+    : (r.doAct
+        ? '执行后 ' + fmt(r.newPos, 0) + '%（原 ' + fmt(r.pos, 0) + '%）'
+        : (Math.abs(r.step) < 0.05 ? '已在目标' : '若执行 ' + stepTxt + ' → ' + fmt(r.pos + r.step, 0) + '%'));
 
 
   // 三窗口
@@ -1909,7 +2002,7 @@ function drawChart(r){
 
 /* ---------- 小图（破净率 / ERP），带悬停读数 ---------- */
 function drawMini(id, vals, curVal, color, unit){
-  const W = 620, H = 300, PL = 46, PR = 16, PT = 62, PB = 30;   // PT 留出顶部标注带
+  const W = 620, H = 300, PL = 46, PR = 16, PT = 68, PB = 30;   // PT 留出顶部标注带
   const svg = $(id);
   const all = vals.concat([curVal]);
   const mn = Math.min(...all), mx = Math.max(...all);
@@ -1918,6 +2011,8 @@ function drawMini(id, vals, curVal, color, unit){
   const x = i => PL + (W - PL - PR) * i / (vals.length - 1);
   const y = v => PT + (H - PT - PB) * (1 - (v - lo) / (hi - lo));
   const FF = 'Songti SC,STSong,SimSun,serif';
+  // 破净率图的中位/当前两个读数放大 2 个字号（14.5 → 18.5）
+  const fsTop = (id === 'chartBelow') ? 18.5 : 14.5;
 
   // 中位数
   const sorted = vals.slice().sort((a, b) => a - b);
@@ -1928,12 +2023,12 @@ function drawMini(id, vals, curVal, color, unit){
   // ── 顶部标注带（在绘图区之外，不遮挡曲线与轴标签）
   s += '<rect x="0" y="0" width="' + W + '" height="' + (PT - 6) +
        '" fill="rgba(0,0,0,.16)" rx="4"/>';
-  s += '<text x="' + PL + '" y="26" font-size="14.5" font-weight="700" fill="#8fbdb2" ' +
+  s += '<text x="' + PL + '" y="27" font-size="' + fsTop + '" font-weight="700" fill="#8fbdb2" ' +
        'font-family="' + FF + '">中位 ' + med.toFixed(1) + unit + '</text>';
-  s += '<text x="' + (W - PR) + '" y="26" text-anchor="end" font-size="14.5" font-weight="700" ' +
+  s += '<text x="' + (W - PR) + '" y="27" text-anchor="end" font-size="' + fsTop + '" font-weight="700" ' +
        'fill="#ff5252" font-family="' + FF + '">当前 ' + curVal.toFixed(2) + unit + '</text>';
   // 极值提示
-  s += '<text x="' + PL + '" y="50" font-size="11.5" fill="#7fa79c" font-family="' + FF + '">' +
+  s += '<text x="' + PL + '" y="54" font-size="11.5" fill="#7fa79c" font-family="' + FF + '">' +
        '最低 ' + mn.toFixed(1) + unit + '　最高 ' + mx.toFixed(1) + unit + '</text>';
 
   // ── 横向网格
@@ -2129,11 +2224,12 @@ function renderRecords(){
   tb.innerHTML = recs.map(r => {
     const t = r.tier || 3;
     const doIt = r.action === '执行';
-    const ratio = fmt(equityRatio(), 1) + '%';
+    const rpNow = currentRealPos();
+    const ratio = (rpNow === null ? '–' : fmt(rpNow, 2) + '%');
     const actual = allocConfirmed ? ratio
-      : (r.position_actual != null ? Number(r.position_actual).toFixed(0) + '%' : '–');
-    const tip = allocConfirmed ? '已确认权益占比 ' + ratio
-      : (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(0) + '%' : '无历史记录');
+      : (r.position_actual != null ? Number(r.position_actual).toFixed(2) + '%' : '–');
+    const tip = allocConfirmed ? '已确认真实仓位 ' + ratio
+      : (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(2) + '%' : '无历史记录');
     return '<tr>' +
       '<td class="mono">' + r.date + '</td>' +
       '<td class="num">' + Number(r.pb).toFixed(4) + '</td>' +
@@ -2159,16 +2255,16 @@ function renderRecords(){
   }
 }
 
-['inPb','inBelow','inErp','inEq','inNonEq','inOther'].forEach(id => {
+['inPb','inBelow','inErp','inEq','inNonEq','inOther','inRealPos'].forEach(id => {
   $(id).addEventListener('input', render);
 });
 
 // 金额输入框：支持 =110+(2*5/4) 这类四则运算，回车出结果（两位小数）
-['inEq','inNonEq','inOther'].forEach(id => {
+['inEq','inNonEq','inOther','inRealPos'].forEach(id => {
   const el = $(id);
   const commit = () => {
     const raw = el.value.trim();
-    if (!raw){ el.value = '0.00'; render(); return; }
+    if (!raw){ el.value = (el.id === 'inRealPos' ? '' : '0.00'); render(); return; }
     if (raw[0] === '='){
       try{
         const v = calcExpr(raw);
@@ -2193,18 +2289,46 @@ function renderRecords(){
 $('btnDraft').addEventListener('click', () => {
   allocConfirmed = false; allocSavedAt = null;
   try{ localStorage.removeItem(LS_ALLOC); }catch(e){}
+  const h = $('posCsvHint');
+  if (h){ h.style.display = 'none'; h.innerHTML = ''; }
   render();
 });
 $('btnConfirm').addEventListener('click', () => {
+  const rp = currentRealPos();
+  if (rp === null){
+    alert('请先在「真实仓位（%）」里填写当前权益仓位');
+    return;
+  }
   allocConfirmed = true;
   allocSavedAt = new Date().toLocaleString('zh-CN');
   const a = allocAmounts();
+  const day = latestTradingDay();
+  realPosLocal = realPosLocal.filter(x => x.date !== day);
+  realPosLocal.push({ date: day, position: Number(rp.toFixed(2)) });
   try{
     localStorage.setItem(LS_ALLOC, JSON.stringify({
       confirmed: true, amounts: [a.eq, a.ne, a.ot],
       savedAt: allocSavedAt
     }));
+    localStorage.setItem(LS_REALPOS, JSON.stringify(realPosLocal));
   }catch(e){}
+  const line = day + ',' + rp.toFixed(2) + ',实际权益仓位';
+  const h = $('posCsvHint');
+  if (h){
+    h.style.display = '';
+    h.innerHTML = '已记录 <b>' + day + ' · ' + rp.toFixed(2) + '%</b>（未落盘）。' +
+      '请把这行追加到 data/positions.csv 末行：<br>' +
+      '<code id="posCsvLine" style="user-select:all;color:var(--peacock-l)">' + line + '</code> ' +
+      '<button id="btnCopyPos" style="margin-left:8px">复制这一行</button>';
+    const b = $('btnCopyPos');
+    if (b) b.addEventListener('click', () => {
+      if (navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(line).then(
+          () => { b.textContent = '已复制'; },
+          () => { b.textContent = '请手动选中复制'; });
+      } else { b.textContent = '请手动选中复制'; }
+    });
+  }
   render();
 });
 
@@ -2243,9 +2367,13 @@ $('inBelow').value = D.latest.below;
 $('inErp').value = D.latest.erp;
 // 权益仓位来自「仓位比例分配」：默认权益=既有持仓、非权益补足到 100、其他=0
 (function initAlloc(){
-  const p = (D.currentPosition != null ? D.currentPosition : D.defaultPosition);
-  $('inEq').value = p;
-  $('inNonEq').value = 100 - p;
+  const p = (D.currentPosition != null ? D.currentPosition : null);
+  $('inRealPos').value = (p === null ? '' : Number(p).toFixed(2));
+  // 金额三栏仅作分配比例展示：默认与真实仓位对齐
+  if (p !== null){
+    $('inEq').value = Number(p).toFixed(2);
+    $('inNonEq').value = (100 - Number(p)).toFixed(2);
+  }
   $('inOther').value = 0;
 })();
 // 恢复本机已确认的仓位分配与已删除记录
@@ -2263,6 +2391,10 @@ $('inErp').value = D.latest.erp;
   try{
     const d = JSON.parse(localStorage.getItem(LS_DEL) || '[]');
     if (Array.isArray(d)) recDeleted = new Set(d);
+  }catch(e){}
+  try{
+    const rp = JSON.parse(localStorage.getItem(LS_REALPOS) || '[]');
+    if (Array.isArray(rp)) realPosLocal = rp.filter(x => x && x.date);
   }catch(e){}
 })();
 renderRecords();
