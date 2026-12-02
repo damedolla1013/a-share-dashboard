@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
@@ -191,22 +192,39 @@ def upsert_record(rec: dict) -> bool:
     return is_new
 
 
+def norm_date(s: str | None) -> str:
+    """把 2026/12/2、2026.12.2、2026-12-02 统一成 2026-12-02；无法识别返回空串。
+
+    浏览器直写时用户可能用别的软件（Excel）改过 CSV，日期会被写成斜杠格式；
+    不做归一化会让字符串排序把「2026/12/2」排到「2026-12-31」之后，
+    使 as-of 仓位取到错误的一行。
+    """
+    t = (s or "").strip().replace("/", "-").replace(".", "-")
+    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", t)
+    if not m:
+        return ""
+    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+
+
 def load_positions() -> list[dict]:
-    """读取手工维护的仓位变动表。列：date,position,note"""
+    """读取手工维护的仓位变动表。列：date,position,note
+
+    同一日期出现多行时，以文件中靠后的一行为准（与页面直写的「更新同日行」一致）。
+    """
     if not POSITIONS.exists():
         return []
-    out: list[dict] = []
+    out: dict[str, dict] = {}
     with POSITIONS.open("r", encoding="utf-8-sig") as fh:
         for r in csv.DictReader(fh):
-            d = (r.get("date") or "").strip()
+            d = norm_date(r.get("date"))
             try:
                 p = float(r.get("position"))
             except (TypeError, ValueError):
                 continue
             if d:
-                out.append({"date": d, "position": p,
-                            "note": (r.get("note") or "").strip()})
-    return sorted(out, key=lambda x: x["date"])
+                out[d] = {"date": d, "position": p,
+                          "note": (r.get("note") or "").strip()}
+    return [out[k] for k in sorted(out)]
 
 
 def ensure_positions_file(default_pos: float) -> None:
@@ -1185,12 +1203,17 @@ footer b{color:var(--tx2)}
     <button id="btnConfirm" class="on">确认</button>
   </div>
   <div class="alloc-status" id="allocStatus">–</div>
-  <div class="hint" id="allocHint">「真实仓位」是当前权益仓位的<b>唯一来源</b>，用于本期动作、偏离判断与决策记录；上方三类金额仅用于展示仓位分配比例。未填真实仓位时不做偏离判断（只看跨档）。金额留空按 0 计。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。</div>
+  <div class="hint" id="allocHint">「真实仓位」是当前权益仓位的<b>唯一来源</b>，用于本期动作、偏离判断与决策记录；上方三类金额仅用于展示仓位分配比例。未填真实仓位时不做偏离判断（只看跨档）。金额留空按 0 计。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。确认后点<b>「写入 positions.csv」</b>（首次会让你选一次 data 目录），之后每次保存都直接写盘，无需再手工复制；日期重复时覆盖同日行。</div>
   <div class="hint" style="margin-top:14px;letter-spacing:1px">真实仓位记录（按最新交易日）</div>
   <table class="alloc-tbl" style="margin-top:8px">
     <thead><tr><th style="width:55%">日期</th><th>当前权益仓位</th></tr></thead>
     <tbody id="realPosRows"><tr><td colspan="2" style="color:var(--tx3)">暂无记录</td></tr></tbody>
   </table>
+  <div class="alloc-actions" style="margin-top:10px">
+    <button id="btnSavePos" class="on">写入 positions.csv</button>
+    <button id="btnPickDir">改目录</button>
+    <span class="cap" id="csvLinkState" style="align-self:center;margin-left:2px">未连接</span>
+  </div>
   <div class="alloc-status" id="posCsvHint" style="display:none"></div>
 </div>
 
@@ -1347,7 +1370,7 @@ footer b{color:var(--tx2)}
   序列自 2016 年起自建（不复权价 ÷ 当期每股净资产），与中证指数官方 PB 可能存在小差异；<br>
   分位窗口取 3/5/10 年，主口径 5 年。分档表源自 2005 年以来经验刻度，制度变化可能改变估值中枢。<br>
   本页是查表工具，不是预测工具；仓位建议需结合资金用途与风险承受能力。<br>
-  <span style="opacity:.7">决策记录存于 data/records.jsonl，实际仓位存于 data/positions.csv，均随项目一同保存，换电脑可读。</span>
+  <span style="opacity:.7">决策记录存于 data/records.jsonl；实际仓位存于 data/positions.csv，由页面「写入 positions.csv」直接写盘（首次选一次 data 目录，之后免选），换电脑可读。</span>
 </footer>
 
 </div>
@@ -2339,8 +2362,8 @@ $('btnConfirm').addEventListener('click', () => {
   allocConfirmed = true;
   allocSavedAt = new Date().toLocaleString('zh-CN');
   const a = allocAmounts();
-  const day = latestTradingDay();
-  realPosLocal = realPosLocal.filter(x => x.date !== day);
+  const day = normDate(latestTradingDay());
+  realPosLocal = realPosLocal.filter(x => normDate(x.date) !== day);
   realPosLocal.push({ date: day, position: Number(rp.toFixed(2)) });
   try{
     localStorage.setItem(LS_ALLOC, JSON.stringify({
@@ -2349,25 +2372,228 @@ $('btnConfirm').addEventListener('click', () => {
     }));
     localStorage.setItem(LS_REALPOS, JSON.stringify(realPosLocal));
   }catch(e){}
-  const line = day + ',' + rp.toFixed(2) + ',实际权益仓位';
-  const h = $('posCsvHint');
-  if (h){
-    h.style.display = '';
-    h.innerHTML = '已记录 <b>' + day + ' · ' + rp.toFixed(2) + '%</b>（未落盘）。' +
-      '请把这行追加到 data/positions.csv 末行：<br>' +
-      '<code id="posCsvLine" style="user-select:all;color:var(--peacock-l)">' + line + '</code> ' +
-      '<button id="btnCopyPos" style="margin-left:8px">复制这一行</button>';
-    const b = $('btnCopyPos');
-    if (b) b.addEventListener('click', () => {
-      if (navigator.clipboard && navigator.clipboard.writeText){
-        navigator.clipboard.writeText(line).then(
-          () => { b.textContent = '已复制'; },
-          () => { b.textContent = '请手动选中复制'; });
-      } else { b.textContent = '请手动选中复制'; }
-    });
-  }
   render();
+  // 落盘：已授权的目录直接写入；未授权则提示点按钮授权一次
+  savePositionsCsv(null);
 });
+
+/* ---------- 真实仓位：浏览器直写 data/positions.csv ----------
+   用 File System Access API：首次点「写入 positions.csv」选一次 data 目录，
+   句柄存进 IndexedDB，之后每次保存直接写盘（同日行覆盖），不再手工复制粘贴。
+   页面刷新后句柄仍在，只需浏览器再确认一次权限。 */
+const IDB_NAME = 'ashare_fs_handles_v1', IDB_STORE = 'handles';
+const ONLINE_URL = 'https://damedolla1013.github.io/a-share-dashboard/';
+const PAGE_NAME = '择时-评估体系(权益).html';
+
+// file:// 直接双击打开时，浏览器禁止网页写本地文件（File System Access 需 http/https）
+function fileProtoHint(){
+  csvState('file:// 方式打开 · 浏览器禁止写盘', false);
+  csvNote('当前是双击本地文件（<b>file://</b>）打开的，浏览器不允许网页写本地文件，' +
+    '因此「写入 positions.csv」不可用。换成下面任一方式打开本页即可直写' +
+    '（页面数据是内嵌的，两种方式内容完全一致）：<br>' +
+    '· 本地服务：<a href="http://127.0.0.1:8899/' + encodeURIComponent(PAGE_NAME) +
+    '" style="color:var(--peacock-l)">http://127.0.0.1:8899</a>' +
+    '（双击 open_dashboard.bat 会自动起）<br>' +
+    '· 线上页面：<a href="' + ONLINE_URL + '" target="_blank" style="color:var(--peacock-l)">' +
+    ONLINE_URL + '</a><br>' +
+    '只想手工记的话，把 <code>日期,仓位,实际权益仓位</code> 追加到 data/positions.csv 末行。');
+}
+
+function idbOpen(){
+  return new Promise((res, rej) => {
+    const q = indexedDB.open(IDB_NAME, 1);
+    q.onupgradeneeded = () => {
+      const db = q.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    q.onsuccess = () => res(q.result);
+    q.onerror = () => rej(q.error);
+  });
+}
+async function idbGet(k){
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const rq = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(k);
+    rq.onsuccess = () => res(rq.result);
+    rq.onerror = () => rej(rq.error);
+  });
+}
+async function idbPut(k, v){
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(v, k);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+// 与 Python 端 norm_date 同口径：2026/12/2、2026.12.2 → 2026-12-02
+function normDate(s){
+  const m = String(s || '').trim().replace(/[\/.]/g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2)
+           : String(s || '').trim();
+}
+function csvState(txt, ok){
+  const el = $('csvLinkState'); if (!el) return;
+  el.textContent = txt;
+  el.style.color = ok === true ? 'var(--ok)' : (ok === false ? 'var(--no)' : 'var(--tx3)');
+  // 诊断钩子：URL 带 #diag 时把状态同步到标题，方便自动核对是否已连接
+  if (location.hash === '#diag') document.title = 'CSVSTATE ' + txt;
+}
+function csvNote(html){
+  const h = $('posCsvHint'); if (!h) return;
+  h.style.display = ''; h.innerHTML = html;
+}
+function manualLine(day, pos){ return day + ',' + Number(pos).toFixed(2) + ',实际权益仓位'; }
+
+// allowPrompt：允许向浏览器要一次权限；allowPick：允许弹出目录选择器（必须有用户手势）
+async function getDataDir(allowPrompt, allowPick){
+  let dir = null;
+  try { dir = await idbGet('dataDir'); } catch(e){}
+  if (dir){
+    try{
+      let st = await dir.queryPermission({ mode: 'readwrite' });
+      if (st === 'prompt' && allowPrompt) st = await dir.requestPermission({ mode: 'readwrite' });
+      if (st === 'granted') return dir;
+    }catch(e){}
+  }
+  if (!allowPick || !window.showDirectoryPicker) return null;
+  dir = await window.showDirectoryPicker({ id: 'ashare-data', mode: 'readwrite', startIn: 'documents' });
+  await idbPut('dataDir', dir).catch(() => {});
+  return dir;
+}
+
+// 兼容两种选法：直接选 data 目录，或选项目根目录（里面还有一层 data/）
+async function findCsv(dir){
+  try { return { fh: await dir.getFileHandle('positions.csv'), dir }; } catch(e){}
+  try {
+    const sub = await dir.getDirectoryHandle('data');
+    return { fh: await sub.getFileHandle('positions.csv'), dir: sub };
+  } catch(e){}
+  throw new Error('NO_CSV');
+}
+
+// 读改写：同日行覆盖、日期统一成 YYYY-MM-DD、按日期升序、无法解析的行原样留在末尾
+async function writeCsv(target, day, pos){
+  const fh = target.fh;
+  const raw = await (await fh.getFile()).text();
+  const lines = raw.replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim() !== '');
+  let header = 'date,position,note';
+  const body = [];
+  lines.forEach((l, i) => {
+    if (i === 0 && /^\s*date\s*,/i.test(l)) header = l.trim();
+    else body.push(l);
+  });
+  const key = normDate(day);
+  let replaced = false;
+  const seen = new Map(), extra = [];
+  body.forEach(l => {
+    const c = l.split(',');
+    const d = normDate(c[0]);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)){ extra.push(l); return; }
+    c[0] = d;
+    if (d === key){
+      c[1] = Number(pos).toFixed(2);
+      if (!c[2] || !String(c[2]).trim()) c[2] = '实际权益仓位';   // 保留原有备注
+      replaced = true;
+    }
+    seen.set(d, c.join(','));           // 同日多行：靠后的覆盖靠前的
+  });
+  if (!replaced) seen.set(key, manualLine(key, pos));
+  const out = Array.from(seen.keys()).sort().map(k => seen.get(k)).concat(extra);
+  const w = await fh.createWritable();
+  await w.write(header + '\n' + out.join('\n') + '\n');
+  await w.close();
+  return { replaced, total: seen.size, dirName: (target.dir && target.dir.name) || 'data' };
+}
+
+// 写入成功后让页面立刻显示「已落盘」，不再留「未落盘」标记
+function markSaved(day, pos){
+  const d = normDate(day);
+  realPosLocal = realPosLocal.filter(x => normDate(x.date) !== d);
+  try { localStorage.setItem(LS_REALPOS, JSON.stringify(realPosLocal)); } catch(e){}
+  if (Array.isArray(D.positions)){
+    D.positions = D.positions.filter(p => normDate(p.date) !== d);
+    D.positions.push({ date: d, position: Number(Number(pos).toFixed(2)), note: '实际权益仓位' });
+    D.positions.sort((a, b) => normDate(a.date) < normDate(b.date) ? -1 : 1);
+  }
+  renderRealPos();
+}
+
+async function savePositionsCsv(btn){
+  const rp = currentRealPos();
+  if (rp === null){ alert('请先在「真实仓位（%）」里填写当前权益仓位'); return; }
+  const day = normDate(latestTradingDay());
+  if (location.protocol === 'file:'){ fileProtoHint(); return; }
+  if (!window.showDirectoryPicker){
+    csvNote('当前浏览器不支持直写文件（需 Chrome / Edge）。请手动把 <code>' +
+            manualLine(day, rp) + '</code> 追加到 data/positions.csv 末行。');
+    csvState('此浏览器不支持直写', false);
+    return;
+  }
+  const label = btn ? btn.textContent : '';
+  if (btn){ btn.disabled = true; btn.textContent = '写入中…'; }
+  try{
+    const dir = await getDataDir(true, !!btn);
+    if (!dir){
+      csvNote('已记录 <b>' + day + ' · ' + rp.toFixed(2) + '%</b>（仅存本机，未落盘）。点「写入 positions.csv」，' +
+              '选中项目里的 <b>data</b> 目录（或项目根目录）授权一次即可直接写盘。');
+      csvState('未连接 · 点「写入 positions.csv」授权目录', null);
+      return;
+    }
+    const target = await findCsv(dir);
+    const r = await writeCsv(target, day, rp);
+    markSaved(day, rp);
+    csvNote('✓ 已写入 <b>' + r.dirName + '/positions.csv</b>：<b>' + day + ' · ' + rp.toFixed(2) + '%</b>（' +
+            (r.replaced ? '更新同日行' : '新增一行') + '，现共 ' + r.total + ' 条）。' +
+            '<span style="color:var(--tx3)"> 重新运行 build_dashboard.py 即读到这条。</span>');
+    csvState('已连接 · ' + r.dirName + '/positions.csv', true);
+  }catch(e){
+    const name = (e && e.name) || '';
+    const msg = (e && e.message) || String(e);
+    if (name === 'AbortError'){
+      csvState('已取消（未写入）', null);
+    } else if (msg === 'NO_CSV'){
+      csvNote('所选目录里没找到 <b>positions.csv</b>。请重新点按钮，选中项目中的 <b>data</b> 目录。');
+      csvState('目录无效 · 未找到 positions.csv', false);
+    } else {
+      csvNote('写入失败：' + msg + '　可手动把 <code>' + manualLine(day, rp) +
+              '</code> 追加到 data/positions.csv。');
+      csvState('写入失败', false);
+    }
+  } finally {
+    if (btn){ btn.disabled = false; btn.textContent = label || '写入 positions.csv'; }
+  }
+}
+
+$('btnSavePos').addEventListener('click', () => savePositionsCsv($('btnSavePos')));
+$('btnPickDir').addEventListener('click', async () => {
+  if (!window.showDirectoryPicker){ alert('当前浏览器不支持选目录（需 Chrome / Edge）'); return; }
+  try{
+    const dir = await window.showDirectoryPicker({ id: 'ashare-data', mode: 'readwrite', startIn: 'documents' });
+    await idbPut('dataDir', dir);
+    const t = await findCsv(dir).catch(() => null);
+    csvState(t ? '已连接 · ' + ((t.dir && t.dir.name) || 'data') + '/positions.csv'
+               : '已选目录，但没找到 positions.csv', !!t);
+    csvNote(t ? '已绑定 <b>' + ((t.dir && t.dir.name) || 'data') + '/positions.csv</b>，' +
+                '之后点「写入 positions.csv」就直接覆盖写入。'
+              : '所选目录里没有 positions.csv，请选项目里的 data 目录。');
+  }catch(e){ if ((e && e.name) !== 'AbortError') csvState('选目录失败', false); }
+});
+
+// 打开页面时恢复已授权的目录（不弹窗，只查权限状态）
+(async function initCsvState(){
+  if (location.protocol === 'file:'){ fileProtoHint(); return; }
+  if (!window.showDirectoryPicker){ csvState('此浏览器不支持直写，需 Chrome / Edge', false); return; }
+  try{
+    const dir = await getDataDir(false, false);
+    if (!dir){ csvState('未连接 · 首次点「写入 positions.csv」选 data 目录', null); return; }
+    const t = await findCsv(dir).catch(() => null);
+    csvState(t ? '已连接 · ' + ((t.dir && t.dir.name) || 'data') + '/positions.csv'
+               : '已连接目录，未找到 positions.csv', !!t);
+  }catch(e){ csvState('未连接', null); }
+})();
 
 // 决策记录：编辑 / 勾选删除
 $('btnRecEdit').addEventListener('click', () => {

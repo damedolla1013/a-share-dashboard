@@ -14,6 +14,9 @@ if errorlevel 1 (
   timeout /t 3 >nul
 )
 echo.
-echo  Step 2/2: opening dashboard ...
-start "" "%~dp0择时-评估体系(权益).html"
+echo  Step 2/2: starting local server + opening dashboard ...
+echo  (http://127.0.0.1:8899 - required by the "write positions.csv" feature)
+start "dashboard-server" /min "%ComSpec%" /c python "%~dp0scripts\serve.py" --no-open
+timeout /t 2 >nul
+start "" "http://127.0.0.1:8899/"
 exit /b

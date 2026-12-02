@@ -24,11 +24,11 @@ python scripts/build_dashboard.py --auto
 # 完整作业：抓数 + 抗封锁重试 + 重建 + 提交推送（计划任务调用的就是它）
 python scripts/refresh_job.py
 
-# 打开页面
-open_dashboard.bat        # Windows：刷新 + 自动打开浏览器
+# 打开页面（起本地 http 服务再开浏览器，8899 端口）
+open_dashboard.bat        # Windows：刷新 + 起服务 + 打开 http://127.0.0.1:8899/
 ```
 
-也可以直接双击 `择时-评估体系(权益).html`——它是完全自包含的静态文件，不联网也能用。
+页面数据全部内嵌，直接双击 `择时-评估体系(权益).html`（`file://`）也能看，但**「写入 positions.csv」需要 http/https 来源**——浏览器不允许 `file://` 页面写本地文件。所以本地要用 `open_dashboard.bat`（走 127.0.0.1），或直接开线上 Pages 地址。
 
 ## 目录结构
 
@@ -40,13 +40,14 @@ index.html              Pages 根路径的跳转页
 scripts/
   pb_snapshot.py        数据抓取与序列生成（东财接口）
   build_dashboard.py    构建页面 + 决策记录
+  serve.py              本地静态服务（127.0.0.1:8899，直写 positions.csv 需要 http 来源）
   refresh_job.py        每日作业：抓数 + 抗封锁重试 + 重建 + 提交推送
 data/
   hs300_pb_history.csv  沪深300 加权PB 日频序列
   all_a_below_history.csv 全A 破净率日频序列
   hs300_erp_history.csv ERP 日频序列
   records.jsonl         逐日决策记录（自动生成）
-  positions.csv         实际仓位变动（手工维护）
+  positions.csv         实际仓位变动（页面「写入 positions.csv」直接写盘，也可手工编辑）
 logs/                   运行日志（不入库）
 ```
 
