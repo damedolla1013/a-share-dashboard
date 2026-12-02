@@ -830,28 +830,38 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
   border:1px solid var(--line);border-radius:10px;
   padding:16px 18px;position:relative;overflow:hidden;
   box-shadow:0 1px 2px rgba(0,0,0,.18)}
-/* 主卡：深绿实底 + 左上孔雀绿柔光，大圆角 + 柔化描边，突出但不刺眼 */
+/* 主卡：填充色整块做高斯模糊（边缘自然晕散），外圈再叠一层同色柔光——
+   这样边界是渐变过渡，没有可辨认的实线，视觉上"轮廓被柔化掉了" */
 .hero .box.main{
-  /* 取色系 #6BC3D1（青蓝 188°）：深青蓝实底 + 同色柔光，与页面孔雀绿同族但更清亮 */
-  background:
-    radial-gradient(540px 320px at 4% -24%,rgba(107,195,209,.26) 0%,rgba(107,195,209,.06) 48%,transparent 74%),
-    linear-gradient(158deg,#134c57 0%,#0a323d 54%,#06222e 100%);
-  /* 轮廓：极淡描边 + 多层大模糊同色光晕 + 内侧柔光，边缘过渡更软 */
-  border:1px solid rgba(107,195,209,.11);
-  border-radius:20px;
+  overflow:visible;                  /* 父级 overflow:hidden 会把柔边裁成硬边 */
+  background:transparent;            /* 实体填充交给 ::before 的模糊层 */
+  border:none;
+  border-radius:22px;
   box-shadow:
-    0 18px 42px -20px rgba(0,0,0,.78),
-    0 0 0 1px rgba(107,195,209,.05),
-    0 0 57px -9px rgba(107,195,209,.28),
-    0 0 126px -39px rgba(107,195,209,.42),
-    inset 0 0 45px rgba(107,195,209,.08),
-    inset 0 1px 0 rgba(255,255,255,.06)}
+    0 0 34px -6px rgba(107,195,209,.26),
+    0 0 90px -28px rgba(107,195,209,.50),
+    0 20px 46px -24px rgba(0,0,0,.75)}
+.hero .box.main::before{
+  content:'';position:absolute;inset:0;border-radius:22px;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(540px 320px at 4% -24%,rgba(107,195,209,.30) 0%,rgba(107,195,209,.07) 48%,transparent 74%),
+    linear-gradient(158deg,#134c57 0%,#0a323d 54%,#06222e 100%);
+  filter:blur(11px)}
 .hero .box.main .k{color:#9fd9e4}
 .hero .box.main .meta,.hero .box.main .click-hint{color:#8fb9c3}
-/* 顶部一道极淡高光，柔化上边缘 */
-.hero .box.main::before{
-  content:'';position:absolute;left:14px;right:14px;top:0;height:1px;
-  background:linear-gradient(90deg,transparent,rgba(160,222,232,.6),transparent)}
+/* 羽化轮廓：把一圈渐变环做高斯模糊，边界自然过渡、肉眼看不到线 */
+.hero .box.main::after{
+  content:'';position:absolute;inset:-1px;border-radius:23px;pointer-events:none;
+  padding:3px;
+  background:linear-gradient(165deg,
+    rgba(168,225,235,.90) 0%,rgba(107,195,209,.12) 36%,
+    rgba(107,195,209,.22) 64%,rgba(168,225,235,.70) 100%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  mask-composite:exclude;
+  filter:blur(7px);
+  opacity:.95}
 .k{font-size:13px;color:var(--tx2);font-weight:600;letter-spacing:1px;margin-bottom:4px}
 .v{font-family:var(--song);font-weight:700;line-height:1.15}
 .v.big{font-size:50px;letter-spacing:-.5px;color:#ff5252;font-weight:900;
