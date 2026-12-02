@@ -836,12 +836,16 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
   background:
     radial-gradient(540px 320px at 4% -24%,rgba(107,195,209,.26) 0%,rgba(107,195,209,.06) 48%,transparent 74%),
     linear-gradient(158deg,#14505c 0%,#0b3540 54%,#062430 100%);
-  border:1px solid rgba(107,195,209,.30);
-  border-radius:18px;
+  /* 轮廓：极淡描边 + 多层大模糊同色光晕 + 内侧柔光，边缘过渡更软 */
+  border:1px solid rgba(107,195,209,.12);
+  border-radius:20px;
   box-shadow:
-    0 16px 36px -18px rgba(0,0,0,.72),
-    0 0 24px -10px rgba(107,195,209,.40),
-    inset 0 1px 0 rgba(255,255,255,.07)}
+    0 18px 42px -20px rgba(0,0,0,.78),
+    0 0 0 1px rgba(107,195,209,.05),
+    0 0 38px -6px rgba(107,195,209,.30),
+    0 0 84px -26px rgba(107,195,209,.45),
+    inset 0 0 30px rgba(107,195,209,.09),
+    inset 0 1px 0 rgba(255,255,255,.06)}
 .hero .box.main .k{color:#9fd9e4}
 .hero .box.main .meta,.hero .box.main .click-hint{color:#8fb9c3}
 /* 顶部一道极淡高光，柔化上边缘 */
