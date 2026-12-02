@@ -835,16 +835,16 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
   /* 取色系 #6BC3D1（青蓝 188°）：深青蓝实底 + 同色柔光，与页面孔雀绿同族但更清亮 */
   background:
     radial-gradient(540px 320px at 4% -24%,rgba(107,195,209,.26) 0%,rgba(107,195,209,.06) 48%,transparent 74%),
-    linear-gradient(158deg,#14505c 0%,#0b3540 54%,#062430 100%);
+    linear-gradient(158deg,#134c57 0%,#0a323d 54%,#06222e 100%);
   /* 轮廓：极淡描边 + 多层大模糊同色光晕 + 内侧柔光，边缘过渡更软 */
-  border:1px solid rgba(107,195,209,.12);
+  border:1px solid rgba(107,195,209,.11);
   border-radius:20px;
   box-shadow:
     0 18px 42px -20px rgba(0,0,0,.78),
     0 0 0 1px rgba(107,195,209,.05),
-    0 0 38px -6px rgba(107,195,209,.30),
-    0 0 84px -26px rgba(107,195,209,.45),
-    inset 0 0 30px rgba(107,195,209,.09),
+    0 0 57px -9px rgba(107,195,209,.28),
+    0 0 126px -39px rgba(107,195,209,.42),
+    inset 0 0 45px rgba(107,195,209,.08),
     inset 0 1px 0 rgba(255,255,255,.06)}
 .hero .box.main .k{color:#9fd9e4}
 .hero .box.main .meta,.hero .box.main .click-hint{color:#8fb9c3}
@@ -1761,7 +1761,7 @@ const TIER_BG = {1:'#17c3a2',2:'#63cf7e',3:'#f2c231',4:'#ff8f8f',5:'#bf2126'};
 // 亮底配深字（深孔雀绿），保证色块内文字可读
 const TIER_FG = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#fff'};
 // 历史档位表里「深度高估」按需求用黑字
-const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#ffffff'};
+const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#000000'};
 // 「当前档」整行底色：护眼版
 // 刺眼来自高饱和（原 #63cf7e 饱和 53%），不是亮度。
 // 因此保留色相、把饱和降到 28~40%，做成灰调莫兰迪色；
@@ -1835,7 +1835,7 @@ function render(){
   ];
   $('rulerBar').innerHTML = segs.map(s =>
     '<div class="ruler-seg" style="width:' + (s.hi - s.lo) + '%;background:' + TIER_BG[s.tier] +
-    '"><div class="ruler-lbl" style="color:' + TIER_FG[s.tier] + '">' +
+    '"><div class="ruler-lbl" style="color:' + (s.tier === 5 ? '#000' : TIER_FG[s.tier]) + '">' +
     D.rules[s.tier - 1].label + '</div></div>'
   ).join('');
   const q = Math.max(0, Math.min(100, r.main.pbPct));
@@ -1923,10 +1923,13 @@ function render(){
     drawMini('chartGraham', gv, gcur, '#a78bfa', '', 900, 300);
     $('nowGraham').textContent = gcur.toFixed(2);
     const gp = gv.filter(v => v < gcur).length / gv.length * 100;
+    const gsorted = gv.slice().sort((a, b) => a - b);
+    const gmed = gsorted[Math.floor(gsorted.length / 2)];
     $('grahamHint').innerHTML =
       '格雷厄姆指数 = 沪深300 盈利收益率(TTM) ÷ 10 年期国债收益率，数值越高股票相对债券越便宜。' +
       '当前 <b style="color:#c4b5fd">' + gcur.toFixed(2) + '</b>，处于 10 年 <b style="color:#c4b5fd">' +
-      gp.toFixed(1) + '%</b> 分位（区间 ' + Math.min(...gv).toFixed(2) + '–' + Math.max(...gv).toFixed(2) + '）。' +
+      gp.toFixed(1) + '%</b> 分位（区间 ' + Math.min(...gv).toFixed(2) + '–' + Math.max(...gv).toFixed(2) +
+      '，历史中位 <b style="color:#c4b5fd">' + gmed.toFixed(2) + '</b>）。' +
       '<span style="color:var(--tx3)">派生指标，不参与三票分档；国债收益率长期下行会系统性抬高该比值，宜看分位而非绝对值。</span>';
   }
 
