@@ -597,6 +597,9 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         "pb": [round(pb_map[d], 4) for d in dates],
         "below": [round(below_map[d], 2) for d in dates],
         "erp": [round(erp_map[d], 2) for d in dates],
+        # 格雷厄姆指数 = 盈利收益率 ÷ 10 年期国债收益率（派生指标，不参与投票）
+        "graham": [round(ey_map[d] / y10_map[d], 3)
+                   for d in dates if y10_map.get(d)],
         "rules": P.RULES,
         "windows": list(P.WINDOWS),
         "voteLines": P.VOTE_LINES,
@@ -777,7 +780,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   --peacock:#2dd4bf; --peacock-d:#14b8a6; --peacock-l:#5eead4;
   --accent:#2dd4bf; --accent-bg:rgba(45,212,191,.10);
   --ok:#5eead4; --no:#ff8a80; --red:#ff6b6b;
-  --t1:#17c3a2; --t2:#63cf7e; --t3:#f2c231; --t4:#ff8f8f; --t5:#e5484d;
+  --t1:#17c3a2; --t2:#63cf7e; --t3:#f2c231; --t4:#ff8f8f; --t5:#bf2126;
   /* 宋体 */
   --song:"Songti SC","STSong","SimSun","NSimSun","宋体",serif;
   --mono:"Songti SC","STSong","SimSun","NSimSun",serif;
@@ -827,13 +830,21 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
   border:1px solid var(--line);border-radius:10px;
   padding:16px 18px;position:relative;overflow:hidden;
   box-shadow:0 1px 2px rgba(0,0,0,.18)}
-/* 主卡不靠"变亮"区分，而靠一层孔雀绿光晕 + 略强描边 */
+/* 主卡：深绿实底 + 左上孔雀绿柔光，大圆角 + 柔化描边，突出但不刺眼 */
 .hero .box.main{
   background:
-    radial-gradient(340px 200px at 8% 0%,rgba(45,212,191,.14) 0%,transparent 70%),
-    linear-gradient(160deg,var(--veil) 0%,var(--veil2) 100%);
-  border-color:rgba(45,212,191,.34);
-  box-shadow:0 1px 2px rgba(0,0,0,.18)}
+    radial-gradient(460px 260px at 6% -18%,rgba(45,212,191,.30) 0%,rgba(45,212,191,.09) 46%,transparent 74%),
+    linear-gradient(155deg,rgba(9,66,59,.96) 0%,rgba(5,46,42,.97) 52%,rgba(3,36,33,.98) 100%);
+  border:1px solid rgba(45,212,191,.20);
+  border-radius:18px;
+  box-shadow:
+    0 14px 34px -16px rgba(0,0,0,.62),
+    0 0 26px -8px rgba(45,212,191,.28),
+    inset 0 1px 0 rgba(255,255,255,.07)}
+/* 顶部一道极淡高光，柔化上边缘 */
+.hero .box.main::before{
+  content:'';position:absolute;left:14px;right:14px;top:0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(126,224,206,.55),transparent)}
 .k{font-size:13px;color:var(--tx2);font-weight:600;letter-spacing:1px;margin-bottom:4px}
 .v{font-family:var(--song);font-weight:700;line-height:1.15}
 .v.big{font-size:50px;letter-spacing:-.5px;color:#ff5252;font-weight:900;
@@ -1232,6 +1243,14 @@ footer b{color:var(--tx2)}
     </div>
   </div>
   <div class="hint">虚线为中位数参考线；鼠标移到图上可查看该日期对应的数值。</div>
+</div>
+
+<!-- 格雷厄姆指数 -->
+<div class="card">
+  <div class="card-h"><h2>格雷厄姆指数走势</h2><span class="badge" id="grahamBadge">派生 · 不投票</span></div>
+  <div class="mini-t"><span>格雷厄姆指数（EY ÷ 10Y 国债）</span><span class="now" id="nowGraham">–</span></div>
+  <svg class="chart" id="chartGraham" viewBox="0 0 900 300"></svg>
+  <div class="hint" id="grahamHint">数值越高，股票相对债券越便宜。</div>
 </div>
 
 <!-- 档位变化历史 -->
@@ -1731,17 +1750,17 @@ function decide(){
 /* ---------- 渲染 ---------- */
 const TIER_COLOR = {1:'var(--t1)',2:'var(--t2)',3:'var(--t3)',4:'var(--t4)',5:'var(--t5)'};
 // 孔雀绿深底上档位用高亮色，保证对比度
-const TIER_BG = {1:'#17c3a2',2:'#63cf7e',3:'#f2c231',4:'#ff8f8f',5:'#e5484d'};
+const TIER_BG = {1:'#17c3a2',2:'#63cf7e',3:'#f2c231',4:'#ff8f8f',5:'#bf2126'};
 // 亮底配深字（深孔雀绿），保证色块内文字可读
 const TIER_FG = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#fff'};
 // 历史档位表里「深度高估」按需求用黑字
-const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#000000'};
+const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#ffffff'};
 // 「当前档」整行底色：护眼版
 // 刺眼来自高饱和（原 #63cf7e 饱和 53%），不是亮度。
 // 因此保留色相、把饱和降到 28~40%，做成灰调莫兰迪色；
 // 不用半透明——实测半透明会把底压暗，黑字对比度掉到 3.5:1，不达标。
 // 实测对比度 6.9 / 6.9 / 7.4 / 6.2 / 5.9 :1（≥ WCAG AA 4.5）
-const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#dca3a3',5:'#c4888a'};
+const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#dca3a3',5:'#b4797f'};
 
 function render(){
   renderAlloc();          // 按三项金额算权益占比并刷新分配表
@@ -1809,7 +1828,7 @@ function render(){
   ];
   $('rulerBar').innerHTML = segs.map(s =>
     '<div class="ruler-seg" style="width:' + (s.hi - s.lo) + '%;background:' + TIER_BG[s.tier] +
-    '"><div class="ruler-lbl" style="color:' + (s.tier === 5 ? '#000' : TIER_FG[s.tier]) + '">' +
+    '"><div class="ruler-lbl" style="color:' + TIER_FG[s.tier] + '">' +
     D.rules[s.tier - 1].label + '</div></div>'
   ).join('');
   const q = Math.max(0, Math.min(100, r.main.pbPct));
@@ -1889,6 +1908,20 @@ function render(){
   $('nowErp').textContent = fmt(r.erp, 2) + '%';
   drawMini('chartBelow', D.below, r.below, '#f0b429', '%');
   drawMini('chartErp', D.erp, r.erp, '#5eead4', '%');
+
+  // 格雷厄姆指数（全宽图，宽 900 与主图一致）
+  const gv = D.graham || [];
+  if (gv.length && gv.length === D.dates.length){
+    const gcur = gv[gv.length - 1];
+    drawMini('chartGraham', gv, gcur, '#a78bfa', '', 900, 300);
+    $('nowGraham').textContent = gcur.toFixed(2);
+    const gp = gv.filter(v => v < gcur).length / gv.length * 100;
+    $('grahamHint').innerHTML =
+      '格雷厄姆指数 = 沪深300 盈利收益率(TTM) ÷ 10 年期国债收益率，数值越高股票相对债券越便宜。' +
+      '当前 <b style="color:#c4b5fd">' + gcur.toFixed(2) + '</b>，处于 10 年 <b style="color:#c4b5fd">' +
+      gp.toFixed(1) + '%</b> 分位（区间 ' + Math.min(...gv).toFixed(2) + '–' + Math.max(...gv).toFixed(2) + '）。' +
+      '<span style="color:var(--tx3)">派生指标，不参与三票分档；国债收益率长期下行会系统性抬高该比值，宜看分位而非绝对值。</span>';
+  }
 
   renderSegments();
 
@@ -2001,8 +2034,8 @@ function drawChart(r){
 }
 
 /* ---------- 小图（破净率 / ERP），带悬停读数 ---------- */
-function drawMini(id, vals, curVal, color, unit){
-  const W = 620, H = 300, PL = 46, PR = 16, PT = 68, PB = 30;   // PT 留出顶部标注带
+function drawMini(id, vals, curVal, color, unit, W0, H0){
+  const W = W0 || 620, H = H0 || 300, PL = 46, PR = 16, PT = 62, PB = 30;  // PT 留出顶部标注带
   const svg = $(id);
   const all = vals.concat([curVal]);
   const mn = Math.min(...all), mx = Math.max(...all);
@@ -2011,8 +2044,6 @@ function drawMini(id, vals, curVal, color, unit){
   const x = i => PL + (W - PL - PR) * i / (vals.length - 1);
   const y = v => PT + (H - PT - PB) * (1 - (v - lo) / (hi - lo));
   const FF = 'Songti SC,STSong,SimSun,serif';
-  // 破净率图的中位/当前两个读数放大 2 个字号（14.5 → 18.5）
-  const fsTop = (id === 'chartBelow') ? 18.5 : 14.5;
 
   // 中位数
   const sorted = vals.slice().sort((a, b) => a - b);
@@ -2023,12 +2054,12 @@ function drawMini(id, vals, curVal, color, unit){
   // ── 顶部标注带（在绘图区之外，不遮挡曲线与轴标签）
   s += '<rect x="0" y="0" width="' + W + '" height="' + (PT - 6) +
        '" fill="rgba(0,0,0,.16)" rx="4"/>';
-  s += '<text x="' + PL + '" y="27" font-size="' + fsTop + '" font-weight="700" fill="#8fbdb2" ' +
+  s += '<text x="' + PL + '" y="26" font-size="14.5" font-weight="700" fill="#8fbdb2" ' +
        'font-family="' + FF + '">中位 ' + med.toFixed(1) + unit + '</text>';
-  s += '<text x="' + (W - PR) + '" y="27" text-anchor="end" font-size="' + fsTop + '" font-weight="700" ' +
+  s += '<text x="' + (W - PR) + '" y="26" text-anchor="end" font-size="14.5" font-weight="700" ' +
        'fill="#ff5252" font-family="' + FF + '">当前 ' + curVal.toFixed(2) + unit + '</text>';
   // 极值提示
-  s += '<text x="' + PL + '" y="54" font-size="11.5" fill="#7fa79c" font-family="' + FF + '">' +
+  s += '<text x="' + PL + '" y="50" font-size="11.5" fill="#7fa79c" font-family="' + FF + '">' +
        '最低 ' + mn.toFixed(1) + unit + '　最高 ' + mx.toFixed(1) + unit + '</text>';
 
   // ── 横向网格
