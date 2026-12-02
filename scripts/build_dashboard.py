@@ -1933,7 +1933,8 @@ function render(){
   $('nowBelow').textContent = fmt(r.below, 2) + '%';
   $('nowErp').textContent = fmt(r.erp, 2) + '%';
   drawMini('chartBelow', D.below, r.below, '#f0b429', '%');
-  drawMini('chartErp', D.erp, r.erp, '#5eead4', '%');
+  // ERP 单独走蓝色系（#60a5fa）：折线、网格、中位虚线一体换色，与页面其它图表/表格的青绿线条区分开
+  drawMini('chartErp', D.erp, r.erp, '#60a5fa', '%', undefined, undefined, '#60a5fa');
 
   // 格雷厄姆指数（全宽图，宽 900 与主图一致）
   const gv = D.graham || [];
@@ -2063,9 +2064,13 @@ function drawChart(r){
 }
 
 /* ---------- 小图（破净率 / ERP），带悬停读数 ---------- */
-function drawMini(id, vals, curVal, color, unit, W0, H0){
+function drawMini(id, vals, curVal, color, unit, W0, H0, lineColor){
   const W = W0 || 620, H = H0 || 300, PL = 46, PR = 16, PT = 62, PB = 30;  // PT 留出顶部标注带
   const svg = $(id);
+  // 网格 / 中位虚线配色：默认沿用页面统一青绿，传 lineColor 可让单张图走独有色
+  const gCol = lineColor || '#7ee0ce';
+  const gOp = lineColor ? '0.16' : '0.13';
+  const mOp = lineColor ? '0.62' : '0.55';
   const all = vals.concat([curVal]);
   const mn = Math.min(...all), mx = Math.max(...all);
   const pad = (mx - mn) * 0.10 || 0.5;
@@ -2096,14 +2101,14 @@ function drawMini(id, vals, curVal, color, unit, W0, H0){
     const v = lo + (hi - lo) * k / 3;
     const yy = y(v);
     s += '<line x1="' + PL + '" y1="' + yy + '" x2="' + (W - PR) + '" y2="' + yy +
-         '" stroke="rgba(126,224,206,.13)" stroke-width="0.55"/>';
+         '" stroke="' + gCol + '" stroke-opacity="' + gOp + '" stroke-width="0.55"/>';
     s += '<text x="' + (PL - 8) + '" y="' + (yy + 4.5) + '" text-anchor="end" font-size="14" ' +
          'fill="#8fbdb2" font-family="' + FF + '">' + v.toFixed(1) + '</text>';
   }
 
   // ── 中位线
   s += '<line x1="' + PL + '" y1="' + y(med) + '" x2="' + (W - PR) + '" y2="' + y(med) +
-       '" stroke="rgba(126,224,206,.55)" stroke-width="0.7" stroke-dasharray="4 4"/>';
+       '" stroke="' + gCol + '" stroke-opacity="' + mOp + '" stroke-width="0.7" stroke-dasharray="4 4"/>';
 
   // ── 面积 + 折线
   let path = '';
