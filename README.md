@@ -41,6 +41,7 @@ scripts/
   pb_snapshot.py        数据抓取与序列生成（东财接口）
   build_dashboard.py    构建页面 + 决策记录
   serve.py              本地静态服务（127.0.0.1:8899，直写 positions.csv 需要 http 来源）
+  gh_api.py             git push 不通时的 GitHub API 推送兜底
   refresh_job.py        每日作业：抓数 + 抗封锁重试 + 重建 + 提交推送
 data/
   hs300_pb_history.csv  沪深300 加权PB 日频序列
@@ -194,8 +195,16 @@ git push -u origin master
 | **东财按 IP 临时封锁** | 实测会发生（连接被直接掐断）。已做三重防护（保守间隔 + 内层退避 + 外层长冷却）；封锁通常是临时的 |
 | **仓库公开 = 数据公开** | 免费 Pages 要求公开仓库。若数据不宜公开，改用 Cloudflare Pages（支持私有仓库）或自建服务器 |
 | **CI 不抓数** | 部署工作流只做部署，不访问东财——这正是为了避开海外 IP 被封。代价是：本地电脑不开机时，站点就不会更新 |
-| **本地与远程推送冲突** | 本地任务会 `git push`。若你在别处手动改过仓库导致远程有本地没有的提交，推送会失败；此时先 `git pull --rebase` |
+| **本地与远程推送冲突** | 本地任务会 `git push`；推不上去（冲突、或 `github.com` 被链路掐断）时会自动改用 **GitHub API 推送兜底**，见下节。仍失败时日志会给出原因 |
 | **定时任务延迟** | Windows 计划任务在 18:10 触发；若电脑当时关机/睡眠，当天不会更新，可手动双击 `refresh_only.bat` 补跑 |
+
+### 推送通道：git 优先，API 兜底
+
+本机网络下 `git push`（走 `github.com`）经常被掐断（`schannel: server closed abruptly` / `CONNECT tunnel 502`），而 `api.github.com` 仍可达。所以 `refresh_job.py` 在 `git push` 失败后会自动调用 `scripts/gh_api.py`，用 Git Data API 把文件写进远端 `master`，Pages 照常重新部署。
+
+- token 放在项目根目录 **`github_token.txt`**（明文，仅本机；已加入 `.gitignore`，不会进公开仓库），或改用环境变量 `GITHUB_TOKEN`
+- API 推送按 **blob sha 比对**，只上传真正变化的文件（每天通常 3~7 个），内容取自 `git cat-file`，不受工作区 CRLF 影响；无差异时直接返回「远端已一致」
+- 想确认通道状态：`python -c "import sys;sys.path.insert(0,'scripts');import gh_api;print(gh_api.push_files('git','noop'))"`
 
 ## 成本
 
