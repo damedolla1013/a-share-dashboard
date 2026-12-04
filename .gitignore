@@ -17,6 +17,9 @@ site/
 .DS_Store
 Thumbs.db
 
+# GitHub token（git push 不通时用 API 推送兜底；只在本机保存，绝不入库）
+github_token.txt
+
 # WorkBuddy 内部工作笔记（属于工具私有数据，不应进公开仓库）
 .workbuddy/
 

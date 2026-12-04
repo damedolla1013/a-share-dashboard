@@ -118,6 +118,12 @@ def has_remote() -> bool:
     return rc == 0 and "origin" in out
 
 
+def _head_message() -> str:
+    """取最新提交的完整信息，供 API 推送复用。"""
+    rc, out = _git("log", "-1", "--pretty=%B")
+    return (out or "").strip() or "data: refresh"
+
+
 def commit_and_push() -> tuple[bool, str]:
     """把 data/ 与 择时-评估体系(权益).html 提交并推送。返回 (是否推送成功, 说明)。"""
     global GIT
@@ -146,8 +152,18 @@ def commit_and_push() -> tuple[bool, str]:
 
     rc, out = _git("push")
     if rc != 0:
-        return False, (f"git push 失败（远程有新提交？先 git pull --rebase）："
-                       f"{out.strip()[:300]}")
+        # git 走 https://github.com 可能被链路掐断；api.github.com 往往还通，
+        # 用 Git Data API 把同样的内容写进远端分支，Pages 照样重新部署。
+        log("  git push 不可用，改用 GitHub API 推送 …")
+        try:
+            import gh_api
+            ok, msg = gh_api.push_files(GIT, _head_message(), log=log)
+        except Exception as exc:                   # noqa: BLE001
+            ok, msg = False, f"API 兜底异常（{type(exc).__name__}: {str(exc)[:120]}）"
+        if ok:
+            return True, f"git push 失败，已改用 API 推送：{msg}"
+        return False, (f"git push 失败：{out.strip()[:150]}；"
+                       f"API 兜底也失败：{msg}")
     return True, "已提交并推送到 GitHub，Pages 将自动重新部署"
 
 
