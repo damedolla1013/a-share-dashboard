@@ -79,17 +79,28 @@ def load_csv_map(path: Path, col: str) -> dict[str, float]:
 
 
 def _last_cached_date() -> str | None:
-    """本地序列的最新日期（以加权PB 序列为准）。"""
-    p = DATA / "hs300_pb_history.csv"
-    if not p.exists():
-        return None
-    last = None
-    with p.open("r", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            d = (r.get("date") or "").strip()
-            if d:
-                last = d
-    return last
+    """本地三条序列的共同最新日期（PB ∩ 破净率 ∩ ERP，取交集末日）。
+
+    只以加权PB 为准会有盲区：PB 已到今日、破净率还停在昨日时，会被判成
+    「已是最新」而跳过抓取，页面 asOf 就只能停在昨天（12-04 就是这么丢的）。
+    取交集后，任何一条序列缺口都会触发刷新。
+    """
+    sets: list[set[str]] = []
+    for name in ("hs300_pb_history.csv", "all_a_below_history.csv", "hs300_erp_history.csv"):
+        p = DATA / name
+        if not p.exists():
+            return None
+        ds: set[str] = set()
+        with p.open("r", encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh):
+                d = (r.get("date") or "").strip()
+                if d:
+                    ds.add(d)
+        if not ds:
+            return None
+        sets.append(ds)
+    common = set.intersection(*sets)
+    return max(common) if common else None
 
 
 def fetch_calendar(P, days: int = 45) -> list[str]:
@@ -757,6 +768,18 @@ def compress_tier_history(P, dates: list[str], pb_vals: list[float],
 
 
 # ---------------------------------------------------------------- 主流程
+def write_dashboard(payload: dict, out: str | Path | None = None) -> Path:
+    """把 payload 写进自包含 HTML。
+
+    TEMPLATE 在模块末尾才定义，但函数体运行时才解析全局名，因此这里引用没问题。
+    refresh_job 每日收尾就是调它，别再只调 build_payload（那样页面不会落盘）。
+    """
+    target = Path(out) if out else (ROOT / "择时-评估体系(权益).html")
+    html = TEMPLATE.replace("__DATA__", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    target.write_text(html, encoding="utf-8")
+    return target
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="生成 A 股估值看板 HTML")
     ap.add_argument("--live", action="store_true", help="强制实时拉取一次快照")
@@ -766,10 +789,7 @@ def main() -> None:
     args = ap.parse_args()
 
     payload = build_payload(live=args.live, auto=args.auto)
-    html = TEMPLATE.replace("__DATA__", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-
-    out = Path(args.output)
-    out.write_text(html, encoding="utf-8")
+    out = write_dashboard(payload, args.output)
     size_kb = out.stat().st_size / 1024
     print(f"已生成 {out}")
     print(f"  数据区间 {payload['meta']['range']}，{payload['meta']['pbN']} 个交易日")

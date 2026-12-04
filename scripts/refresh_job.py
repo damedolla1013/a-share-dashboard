@@ -206,8 +206,9 @@ def main() -> int:
 
     # 无论是否抓到新数据，都重建一次页面（保证 records.jsonl / positions.csv 的变更生效）
     try:
-        B.build_payload(live=False, auto=False)
-        log("页面已重建")
+        payload = B.build_payload(live=False, auto=False)
+        out = B.write_dashboard(payload)          # 必须真正落盘，只算 payload 页面不会变
+        log(f"页面已重建：{out.name}（{payload['meta']['range']}）")
     except Exception as exc:                       # noqa: BLE001
         log(f"[警告] 页面重建失败：{exc}")
 
