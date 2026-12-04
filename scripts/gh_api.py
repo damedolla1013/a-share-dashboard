@@ -65,6 +65,14 @@ def _git(git_exe: str, *args: str) -> str:
     return p.stdout or ""
 
 
+def _git_bytes(git_exe: str, *args: str) -> bytes:
+    """二进制安全地取 git 对象内容（不能用 text=True，行尾会被改写）。"""
+    p = subprocess.run([git_exe, *args], cwd=str(ROOT), capture_output=True)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or b"").decode("utf-8", "replace").strip()[:200])
+    return p.stdout
+
+
 def _repo_slug(git_exe: str) -> tuple[str, str]:
     """从 origin 的 URL 解析 owner/repo。"""
     url = _git(git_exe, "remote", "get-url", "origin").strip()
@@ -146,10 +154,10 @@ def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
                 changed += 1
             else:
                 continue
-            fp = ROOT / path
-            if not fp.is_file():
-                continue
-            content = base64.b64encode(fp.read_bytes()).decode()
+            # 用 git 里的 blob 内容（不是工作区字节）：工作区可能被 autocrlf
+            # 换成 CRLF，直接上传会让远端 sha 与本地 sha 永远不相等，
+            # 结果每次都把这批文件重新判成「已修改」重复上传。
+            content = base64.b64encode(_git_bytes(git_exe, "cat-file", "blob", sha)).decode()
             blob = _api("POST", f"/repos/{owner}/{repo}/git/blobs",
                         token, {"content": content, "encoding": "base64"})
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
