@@ -78,6 +78,134 @@ def load_csv_map(path: Path, col: str) -> dict[str, float]:
     return out
 
 
+# ---------------------------------------------------------------- 上证指数（000001.SH）
+# 只做展示：走势图 + 当前点位/涨跌 + 年化收益率表；不参与三票分档。
+SSE_CSV = DATA / "sse_index_history.csv"
+SSE_CODE = "sh000001"
+
+
+def _sse_fetch(start: str, end: str) -> dict[str, float]:
+    """腾讯 ifzq 日线。上证是价格指数，不存在复权问题。"""
+    import requests
+    import pb_snapshot as P
+
+    resp = requests.get(P.TX_KLINE,
+                        params={"param": f"{SSE_CODE},day,{start},{end},2000"},
+                        headers={"User-Agent": P.UA}, timeout=20)
+    blob = (resp.json().get("data") or {}).get(SSE_CODE) or {}
+    out: dict[str, float] = {}
+    for row in blob.get("day") or []:
+        if len(row) >= 3:
+            try:
+                out[row[0]] = float(row[2])          # [date, open, close, high, low, vol]
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def load_sse_close(target_last: str | None = None) -> dict[str, float]:
+    """{日期: 收盘点位}。优先本地缓存，落后于最新交易日时增量补抓。"""
+    cached: dict[str, float] = {}
+    if SSE_CSV.exists():
+        with SSE_CSV.open("r", encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh):
+                d = (r.get("date") or "").strip()
+                try:
+                    v = float(r.get("close"))
+                except (TypeError, ValueError):
+                    continue
+                if d:
+                    cached[d] = v
+
+    fresh: dict[str, float] = {}
+    if not cached or (target_last and max(cached) < target_last):
+        try:
+            if cached:
+                # 已有历史：只补最后一段（接口每次最多 2000 条）
+                beg = (datetime.strptime(max(cached), "%Y-%m-%d")
+                       - timedelta(days=10)).strftime("%Y-%m-%d")
+                fresh.update(_sse_fetch(beg, today_cn()))
+            else:
+                # 首次：两段拼出 2016 年至今（单次拿不下十年）
+                fresh.update(_sse_fetch("2016-08-01", "2019-01-31"))
+                fresh.update(_sse_fetch("2018-09-01", today_cn()))
+        except Exception as exc:                     # noqa: BLE001
+            print(f"  [上证] 抓取失败（{type(exc).__name__}: {str(exc)[:80]}）", flush=True)
+
+    if fresh:
+        cached.update(fresh)
+        DATA.mkdir(parents=True, exist_ok=True)
+        with SSE_CSV.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["date", "close"])
+            for d in sorted(cached):
+                w.writerow([d, f"{cached[d]:.2f}"])
+        print(f"  [上证] {SSE_CSV.name}：{min(cached)} ~ {max(cached)}（{len(cached)} 条）", flush=True)
+    return cached
+
+
+def build_sse_block(dates: list[str], close: dict[str, float]) -> dict:
+    """把点位对齐到主序列，并算当日涨跌 + 分年度 / 分区间年化。"""
+    if not close:
+        return {}
+    vals: list[float] = []
+    last = None
+    for d in dates:
+        v = close.get(d)
+        if v is None:
+            v = last                                  # 停牌/缺日沿用前值，避免断点
+        last = v
+        vals.append(v if v is not None else 0.0)
+    if not vals or not vals[-1]:
+        return {}
+
+    prev = next((v for v in reversed(vals[:-1]) if v), None)
+    chg = (vals[-1] / prev - 1) if prev else None
+
+    # 分年度：以上一年最后一个交易日收盘为基数
+    years: dict[str, list[float]] = {}
+    for d, v in zip(dates, vals):
+        years.setdefault(d[:4], []).append(v)
+    y_rows = []
+    base = None
+    for y in sorted(years):
+        arr = years[y]
+        s = base if base else arr[0]
+        e = arr[-1]
+        y_rows.append({
+            "year": y,
+            "start": round(s, 2),
+            "end": round(e, 2),
+            "chg": (e / s - 1) if s else 0.0,
+            "days": len(arr),
+            "partial": len(arr) < 200,                # 数据起点那一年，不满一个完整年度
+            "ytd": y == dates[-1][:4],                # 今年：今年以来，尚未满一年
+        })
+        base = e
+
+    # 分区间年化（CAGR）：从 now-N 年对应的交易日算起
+    last_d = dates[-1]
+    last_dt = datetime.strptime(last_d, "%Y-%m-%d")
+    ranges = []
+    for label, n in (("近 1 年", 1), ("近 3 年", 3), ("近 5 年", 5), ("近 10 年", 10)):
+        beg_target = (last_dt - timedelta(days=int(365.25 * n))).strftime("%Y-%m-%d")
+        i = next((k for k, d in enumerate(dates) if d >= beg_target), 0)
+        s = vals[i - 1] if i > 0 else vals[0]
+        span = (last_dt - datetime.strptime(dates[i], "%Y-%m-%d")).days / 365.25
+        e = vals[-1]
+        ranges.append({
+            "label": label,
+            "start": round(s, 2),
+            "end": round(e, 2),
+            "chg": (e / s - 1) if s else 0.0,
+            "years": round(span, 2),
+            "cagr": ((e / s) ** (1 / span) - 1) if (s and span > 0.2) else 0.0,
+        })
+
+    return {"values": [round(v, 2) for v in vals], "last": round(vals[-1], 2),
+            "chg": chg, "date": last_d, "years": y_rows, "ranges": ranges}
+
+
 def _last_cached_date() -> str | None:
     """本地三条序列的共同最新日期（PB ∩ 破净率 ∩ ERP，取交集末日）。
 
@@ -639,6 +767,11 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         "defaultPosition": P.DEFAULT_POSITION,
     }
 
+    # 上证指数（走势图 / 点位 / 年化表，只展示，不投票）
+    sse_block = build_sse_block(dates, load_sse_close(dates[-1]))
+    if sse_block:
+        payload["sse"] = sse_block
+
     # 当日读数：优先 live 快照，其次最近一次记录，最后退回序列末值
     latest = {
         "pb": payload["pb"][-1],
@@ -972,6 +1105,23 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
 .seg-tbl td.num{font-size:15.5px;font-weight:700;letter-spacing:-.2px}
 .rule-tbl td.num{font-size:16.5px;letter-spacing:-.2px}
 
+/* ---------- 上证指数 ---------- */
+#sseCard .mini-t{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;cursor:pointer}
+#sseCard .mini-t .now{font-size:27px;color:var(--tx)}
+#sseCard .mini-t .chg{font-size:19px;font-weight:800;letter-spacing:-.2px}
+#sseCard .mini-t .dt{font-size:13px;color:var(--tx3);font-weight:600;letter-spacing:.5px}
+#chartSse{height:auto;cursor:crosshair;user-select:none}
+/* 年化收益率表：字号/线宽沿用全表，线条改深蓝；表格可选可复制 */
+.sse-tbl{user-select:text;margin-top:2px}
+.sse-tbl th{border-bottom:1.5px solid #3f7fd0;color:#a8c8f0}
+.sse-tbl td{border-bottom:1px solid rgba(63,127,208,.62)}
+.sse-tbl tbody tr.range td{border-top:1.5px solid #3f7fd0;font-weight:700;background:rgba(63,127,208,.12)}
+.sse-tbl tbody tr.range:first-child td{border-top:none}
+.sse-tbl tbody tr:hover td{background:rgba(74,143,224,.09)}
+.sse-tbl .up{color:var(--red)}
+.sse-tbl .down{color:#63cf7e}
+.sse-tbl .muted{color:var(--tx3);font-size:12px}
+
 /* ---------- 五档规则表（美化版） ---------- */
 .rule-tbl{border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .rule-tbl thead th{background:var(--sink2);color:var(--tx2);font-size:12.5px;
@@ -1291,6 +1441,28 @@ footer b{color:var(--tx2)}
     </div>
   </div>
   <div class="hint">虚线为中位数参考线；鼠标移到图上可查看该日期对应的数值。</div>
+</div>
+
+<!-- 上证指数 -->
+<div class="card" id="sseCard">
+  <div class="card-h"><h2>上证指数</h2><span class="badge">000001.SH · 近 10 年 · 日频</span></div>
+  <div class="mini-t">
+    <span>上证指数（收盘点位）</span>
+    <span class="now" id="nowSse">–</span>
+    <span class="chg" id="sseChg">–</span>
+    <span class="dt" id="sseDate">–</span>
+  </div>
+  <svg class="chart" id="chartSse" viewBox="0 0 900 300"></svg>
+  <div class="hint" style="margin:14px 0 8px 0">上证指数年化收益率（点住表格可框选复制；走势图上点一下可锁定某日）</div>
+  <table class="sse-tbl" id="tblSse">
+    <thead><tr>
+      <th style="width:34%">区间 / 年份</th>
+      <th class="num">起点</th><th class="num">终点</th>
+      <th class="num">累计涨跌</th><th class="num">年化</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="hint" id="sseHint"></div>
 </div>
 
 <!-- 格雷厄姆指数 -->
@@ -1973,6 +2145,7 @@ function render(){
       '<span style="color:var(--tx3)">派生指标，不参与三票分档；国债收益率长期下行会系统性抬高该比值，宜看分位而非绝对值。</span>';
   }
 
+  renderSse();            // 上证指数（走势 + 点位 + 年化表）
   renderSegments();
 
   // 提醒
@@ -2223,6 +2396,219 @@ function onMiniMove(ev){
 function onMiniLeave(ev){
   const g = document.getElementById(ev.currentTarget.id + '-hover');
   if (g) g.style.display = 'none';
+}
+
+/* ---------- 上证指数：走势 + 点位 + 年化收益率表 ---------- */
+const SSE_LINE = '#4a8fe0', SSE_GRID = '#2f6bb0';
+let sseLock = null;                 // 点击锁定的序列索引；null = 跟随最新
+
+function sseVals(){ return (D.sse && D.sse.values) || []; }
+function sseChgAt(i){
+  const v = sseVals();
+  if (i <= 0 || !v[i - 1]) return null;
+  return v[i] / v[i - 1] - 1;
+}
+function chgTxt(r){ return r == null ? '—' : (r >= 0 ? '+' : '') + (r * 100).toFixed(2) + '%'; }
+function chgColor(r){ return r == null ? 'var(--tx3)' : (r >= 0 ? 'var(--red)' : '#63cf7e'); }
+
+function drawSse(){
+  const vals = sseVals();
+  const svg = $('chartSse');
+  if (!svg) return;
+  if (!vals.length){ svg.innerHTML = ''; return; }
+  const W = 900, H = 300, PL = 56, PR = 18, PT = 18, PB = 30;
+  const mn = Math.min(...vals), mx = Math.max(...vals);
+  const pad = (mx - mn) * 0.08 || 10;
+  const lo = mn - pad, hi = mx + pad;
+  const x = i => PL + (W - PL - PR) * i / (vals.length - 1);
+  const y = v => PT + (H - PT - PB) * (1 - (v - lo) / (hi - lo));
+  const FF = 'Songti SC,STSong,SimSun,serif';
+  let s = '';
+
+  // 横向网格 + 左轴刻度（深蓝，与年化表线条同色）
+  for (let k = 0; k <= 4; k++){
+    const v = lo + (hi - lo) * k / 4, yy = y(v);
+    s += '<line x1="' + PL + '" y1="' + yy + '" x2="' + (W - PR) + '" y2="' + yy +
+         '" stroke="' + SSE_GRID + '" stroke-opacity="0.26" stroke-width="0.55"/>';
+    s += '<text x="' + (PL - 8) + '" y="' + (yy + 4.5) + '" text-anchor="end" font-size="13" ' +
+         'fill="#8cb8ad" font-family="' + FF + '">' + Math.round(v) + '</text>';
+  }
+
+  // 折线 + 面积
+  let path = '';
+  for (let i = 0; i < vals.length; i++){
+    path += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(vals[i]).toFixed(1);
+  }
+  s += '<path d="' + path + 'L' + x(vals.length - 1) + ' ' + (H - PB) + 'L' + PL + ' ' + (H - PB) +
+       'Z" fill="' + SSE_LINE + '" opacity="0.10"/>';
+  s += '<path d="' + path + '" fill="none" stroke="' + SSE_LINE + '" stroke-width="1" ' +
+       'stroke-linejoin="round"/>';
+
+  // 最新点标记
+  s += '<circle cx="' + x(vals.length - 1) + '" cy="' + y(vals[vals.length - 1]) +
+       '" r="3.4" fill="#fff" stroke="' + SSE_LINE + '" stroke-width="1.6"/>';
+
+  // 年份刻度
+  [0, Math.floor(vals.length / 2), vals.length - 1].forEach((i, k) => {
+    const anchor = k === 0 ? 'start' : (k === 2 ? 'end' : 'middle');
+    const xx = k === 0 ? PL : (k === 2 ? W - PR : x(i));
+    s += '<text x="' + xx + '" y="' + (H - 8) + '" text-anchor="' + anchor + '" font-size="13" ' +
+         'fill="#8cb8ad" font-family="' + FF + '">' + D.dates[i].slice(0, 4) + '</text>';
+  });
+
+  // 悬停层
+  s += '<g id="sse-hover" style="display:none;pointer-events:none">' +
+       '<line id="sse-vline" x1="0" y1="' + PT + '" x2="0" y2="' + (H - PB) +
+       '" stroke="#f0abfc" stroke-width="1.2" stroke-dasharray="4 3" opacity=".9"/>' +
+       '<circle id="sse-dot" r="4.5" fill="#f0abfc" stroke="#5b0a63" stroke-width="1.4"/>' +
+       '<rect id="sse-tipbg" height="42" rx="5" fill="#0a1f1c" stroke="rgba(240,171,252,.6)" ' +
+       'stroke-width="1.1"/>' +
+       '<text id="sse-tip" font-size="15.5" font-weight="700" fill="#f0abfc" font-family="' +
+       FF + '"></text></g>';
+
+  svg.innerHTML = s;
+  svg._geo = { W: W, H: H, PL: PL, PR: PR, PT: PT, PB: PB, lo: lo, hi: hi, n: vals.length };
+
+  if (!svg._bound){
+    svg._bound = true;
+    svg.addEventListener('mousemove', ev => sseHover(ev));
+    svg.addEventListener('mouseleave', () => { if (sseLock === null) hideSseTip(); });
+    svg.addEventListener('click', ev => {                 // 点一下锁定该日，再点解除
+      const i = sseIndexAt(ev);
+      if (i == null) return;
+      sseLock = (sseLock === i) ? null : i;
+      if (sseLock === null) hideSseTip(); else sseHover(ev);
+    });
+  }
+}
+
+function sseIndexAt(ev){
+  const svg = $('chartSse'), g = svg && svg._geo;
+  if (!g) return null;
+  const box = svg.getBoundingClientRect();
+  const px = (ev.clientX - box.left) / box.width * g.W;
+  const i = Math.round((px - g.PL) / (g.W - g.PL - g.PR) * (g.n - 1));
+  return Math.max(0, Math.min(g.n - 1, i));
+}
+
+function hideSseTip(){
+  const g = $('sse-hover'); if (g) g.style.display = 'none';
+  renderSseHead(null);
+}
+
+function sseHover(ev){
+  const svg = $('chartSse'), g = svg && svg._geo;
+  if (!g) return;
+  const i = sseIndexAt(ev);
+  if (i == null) return;
+  const vals = sseVals();
+  const cx = g.PL + (g.W - g.PL - g.PR) * i / (g.n - 1);
+  const cy = g.PT + (g.H - g.PT - g.PB) * (1 - (vals[i] - g.lo) / (g.hi - g.lo));
+  const grp = $('sse-hover'), vline = $('sse-vline'), dot = $('sse-dot');
+  const tipbg = $('sse-tipbg'), tip = $('sse-tip');
+  if (!grp) return;
+  grp.style.display = '';
+  vline.setAttribute('x1', cx); vline.setAttribute('x2', cx);
+  dot.setAttribute('cx', cx); dot.setAttribute('cy', cy);
+
+  const label = D.dates[i] + '　' + vals[i].toFixed(2) + '　' + chgTxt(sseChgAt(i));
+  tip.textContent = label;
+  let tw = 0;
+  for (const ch of label) tw += /[\u4e00-\u9fa5\uff00-\uffef]/.test(ch) ? 15.5 : 9;
+  const pw = tw + 20;
+  let tx = cx + 12;
+  if (tx + pw > g.W - 4) tx = cx - 12 - pw;
+  tip.setAttribute('x', tx + 9);
+  tip.setAttribute('y', g.PT + 24);
+  tipbg.setAttribute('x', tx);
+  tipbg.setAttribute('y', g.PT + 4);
+  tipbg.setAttribute('width', pw);
+  renderSseHead(i);
+}
+
+// 顶部点位区：显示最新（默认）或锁定日的点位与涨跌率
+function renderSseHead(i){
+  const vals = sseVals();
+  if (!vals.length) return;
+  const idx = (i == null) ? vals.length - 1 : i;
+  const r = sseChgAt(idx);
+  $('nowSse').textContent = vals[idx].toFixed(2);
+  const c = $('sseChg');
+  c.textContent = chgTxt(r);
+  c.style.color = chgColor(r);
+  $('sseDate').textContent = D.dates[idx] + (idx === vals.length - 1 ? ' · 最新' : ' · 已锁定');
+}
+
+function renderSseTable(){
+  const tbl = $('tblSse');
+  if (!tbl) return;
+  const tb = tbl.querySelector('tbody');
+  const blk = D.sse;
+  if (!tb || !blk || !blk.ranges){ if (tb) tb.innerHTML = ''; return; }
+  const dir = r => r >= 0 ? 'up' : 'down';
+  const rows = [];
+
+  // 区间年化（CAGR）
+  blk.ranges.forEach(r => {
+    rows.push('<tr class="range"><td>' + r.label +
+      '<span class="muted">（' + fmt(r.years, 1) + ' 年）</span></td>' +
+      '<td class="num">' + fmt(r.start, 2) + '</td>' +
+      '<td class="num">' + fmt(r.end, 2) + '</td>' +
+      '<td class="num ' + dir(r.chg) + '">' + chgTxt(r.chg) + '</td>' +
+      '<td class="num ' + dir(r.cagr) + '"><b>' + chgTxt(r.cagr) + '</b></td></tr>');
+  });
+
+  // 分年度（最新年在上）；单年不足一年时不填「年化」，避免把半年收益当年化
+  blk.years.slice().reverse().forEach(y => {
+    const tail = y.ytd ? '<span class="muted">（至今）</span>'
+      : (y.partial ? '<span class="muted">（不完整）</span>' : '');
+    const noCagr = y.ytd || y.partial;
+    rows.push('<tr><td>' + y.year + tail + '</td>' +
+      '<td class="num">' + fmt(y.start, 2) + '</td>' +
+      '<td class="num">' + fmt(y.end, 2) + '</td>' +
+      '<td class="num ' + dir(y.chg) + '">' + chgTxt(y.chg) + '</td>' +
+      '<td class="num">' + (noCagr ? '<span class="muted">—</span>'
+        : '<span class="' + dir(y.chg) + '">' + chgTxt(y.chg) + '</span>') + '</td></tr>');
+  });
+  tb.innerHTML = rows.join('');
+}
+
+function renderSse(){
+  // 故障隔离：上证区块出错也不该拖垮整页（档位/决策/记录都是主功能）
+  try{
+    renderSseCore();
+  }catch(e){
+    const card = $('sseCard');
+    if (card) card.style.display = 'none';
+    if (window.console) console.error('[sse]', e);
+  }
+}
+
+function renderSseCore(){
+  const card = $('sseCard');
+  if (!card) return;
+  const blk = D.sse;
+  if (!blk || !blk.values || !blk.values.length){ card.style.display = 'none'; return; }
+  card.style.display = '';
+  // 序列长度与主序列不一致（补数缺口）时不画，避免错位
+  if (blk.values.length !== D.dates.length){ card.style.display = 'none'; return; }
+  drawSse();
+  renderSseHead(sseLock);
+  renderSseTable();
+
+  // 点位表本身也可点：点一下回到最新（解除锁定）
+  const head = card.querySelector('.mini-t');
+  if (head && !head._bound){
+    head._bound = true;
+    head.title = '点一下回到最新';
+    head.addEventListener('click', () => { sseLock = null; hideSseTip(); });
+  }
+  $('sseHint').innerHTML =
+    '走势图上悬停或点击任意一处，可看该日点位与当日涨跌；点一下锁定，再点一次解除。' +
+    '区间年化 = (终点 ÷ 起点)^(1 ÷ 年数) − 1，年数按交易日回溯；分年度以上一年最后一个交易日收盘为基数，' +
+    '首尾年份不满一年时标注「不完整」。' +
+    '<span style="color:var(--tx3)">上证指数为价格指数（不含分红），仅作展示，不参与三票分档。</span>';
+
 }
 
 /* ---------- 主图（沪深300 加权PB）悬停读数 ---------- */

@@ -47,6 +47,7 @@ data/
   hs300_pb_history.csv  沪深300 加权PB 日频序列
   all_a_below_history.csv 全A 破净率日频序列
   hs300_erp_history.csv ERP 日频序列
+  sse_index_history.csv 上证指数日收盘点位（走势图 / 年化收益率表，仅展示不投票）
   records.jsonl         逐日决策记录（自动生成）
   positions.csv         实际仓位变动（页面「写入 positions.csv」直接写盘，也可手工编辑）
 logs/                   运行日志（不入库）
