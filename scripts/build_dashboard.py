@@ -1431,29 +1431,6 @@ footer b{color:var(--tx2)}
   <div class="hint" id="voteHint"></div>
 </div>
 
-<!-- 走势图 -->
-<div class="card">
-  <div class="card-h"><h2>沪深300 加权PB 走势</h2><span class="badge">近 10 年</span></div>
-  <svg class="chart" id="chart" viewBox="0 0 900 300"></svg>
-  <div class="hint">灰横线为档位分界（PB 绝对值，仅作粗筛参考）；红色虚线为当前读数。鼠标移到图上可查看该日期的 PB 数值。</div>
-</div>
-
-<!-- 破净率 / ERP 走势 -->
-<div class="card">
-  <div class="card-h"><h2>破净率 / ERP 走势</h2><span class="badge">近 10 年 · 日频</span></div>
-  <div class="mini-wrap">
-    <div>
-      <div class="mini-t"><span>全A 破净率</span><span class="now" id="nowBelow">–</span></div>
-      <svg class="chart mini" id="chartBelow" viewBox="0 0 620 300"></svg>
-    </div>
-    <div>
-      <div class="mini-t"><span>ERP 股权风险溢价</span><span class="now" id="nowErp">–</span></div>
-      <svg class="chart mini" id="chartErp" viewBox="0 0 620 300"></svg>
-    </div>
-  </div>
-  <div class="hint">虚线为中位数参考线；鼠标移到图上可查看该日期对应的数值。</div>
-</div>
-
 <!-- 上证指数 -->
 <div class="card" id="sseCard">
   <div class="card-h"><h2>上证指数</h2><span class="badge">000001.SH · 近 10 年 · 日频</span></div>
@@ -1482,6 +1459,29 @@ footer b{color:var(--tx2)}
     </table>
   </div>
   <div class="hint" id="sseHint"></div>
+</div>
+
+<!-- 走势图 -->
+<div class="card">
+  <div class="card-h"><h2>沪深300 加权PB 走势</h2><span class="badge">近 10 年</span></div>
+  <svg class="chart" id="chart" viewBox="0 0 900 300"></svg>
+  <div class="hint">灰横线为档位分界（PB 绝对值，仅作粗筛参考）；红色虚线为当前读数。鼠标移到图上可查看该日期的 PB 数值。</div>
+</div>
+
+<!-- 破净率 / ERP 走势 -->
+<div class="card">
+  <div class="card-h"><h2>破净率 / ERP 走势</h2><span class="badge">近 10 年 · 日频</span></div>
+  <div class="mini-wrap">
+    <div>
+      <div class="mini-t"><span>全A 破净率</span><span class="now" id="nowBelow">–</span></div>
+      <svg class="chart mini" id="chartBelow" viewBox="0 0 620 300"></svg>
+    </div>
+    <div>
+      <div class="mini-t"><span>ERP 股权风险溢价</span><span class="now" id="nowErp">–</span></div>
+      <svg class="chart mini" id="chartErp" viewBox="0 0 620 300"></svg>
+    </div>
+  </div>
+  <div class="hint">虚线为中位数参考线；鼠标移到图上可查看该日期对应的数值。</div>
 </div>
 
 <!-- 格雷厄姆指数 -->
