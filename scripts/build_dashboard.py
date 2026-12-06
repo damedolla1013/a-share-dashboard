@@ -1111,6 +1111,17 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
 #sseCard .mini-t .chg{font-size:19px;font-weight:800;letter-spacing:-.2px}
 #sseCard .mini-t .dt{font-size:13px;color:var(--tx3);font-weight:600;letter-spacing:.5px}
 #chartSse{height:auto;cursor:crosshair;user-select:none}
+/* 年化 / 阶段收益率：默认折叠，点标题展开 */
+.sse-fold-h{display:flex;align-items:center;gap:8px;width:100%;margin-top:14px;
+  background:rgba(63,127,208,.10);border:1px solid rgba(63,127,208,.48);border-radius:7px;
+  color:#a8c8f0;font-family:var(--song);font-size:14px;font-weight:700;letter-spacing:.6px;
+  padding:8px 11px;cursor:pointer;text-align:left}
+.sse-fold-h:hover{background:rgba(63,127,208,.17);border-color:rgba(63,127,208,.7)}
+.sse-fold-h .arw{display:inline-block;font-size:12px;color:#7fa8e0;
+  transition:transform .18s ease;transform-origin:50% 50%}
+.sse-fold-h[aria-expanded="true"] .arw{transform:rotate(90deg)}
+.sse-fold-h .sub{margin-left:auto;font-weight:500;font-size:12.5px;letter-spacing:0;color:var(--tx3)}
+.sse-fold-body{margin-top:10px}
 /* 年化收益率表：字号/线宽沿用全表，线条改深蓝；表格可选可复制 */
 .sse-tbl{user-select:text;margin-top:2px}
 .sse-tbl th{border-bottom:1.5px solid #3f7fd0;color:#a8c8f0}
@@ -1453,15 +1464,23 @@ footer b{color:var(--tx2)}
     <span class="dt" id="sseDate">–</span>
   </div>
   <svg class="chart" id="chartSse" viewBox="0 0 900 300"></svg>
-  <div class="hint" style="margin:14px 0 8px 0">上证指数年化收益率（点住表格可框选复制；走势图上点一下可锁定某日）</div>
-  <table class="sse-tbl" id="tblSse">
-    <thead><tr>
-      <th style="width:34%">区间 / 年份</th>
-      <th class="num">起点</th><th class="num">终点</th>
-      <th class="num">累计涨跌</th><th class="num">年化</th>
-    </tr></thead>
-    <tbody></tbody>
-  </table>
+
+  <!-- 年化 / 阶段收益率：默认收起，点标题展开 -->
+  <button class="sse-fold-h" id="sseFoldBtn" aria-expanded="false" aria-controls="sseFoldBody">
+    <span class="arw">▸</span>
+    <span>年化收益率 · 阶段收益率</span>
+    <span class="sub">点开展开 · 可框选复制</span>
+  </button>
+  <div class="sse-fold-body" id="sseFoldBody" hidden>
+    <table class="sse-tbl" id="tblSse">
+      <thead><tr>
+        <th style="width:34%">区间 / 年份</th>
+        <th class="num">起点</th><th class="num">终点</th>
+        <th class="num">累计涨跌</th><th class="num">年化</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
   <div class="hint" id="sseHint"></div>
 </div>
 
@@ -2595,6 +2614,22 @@ function renderSseCore(){
   drawSse();
   renderSseHead(sseLock);
   renderSseTable();
+
+  // 年化 / 阶段收益率表：默认收起，点标题展开（状态不持久化，刷新后回到收起）
+  const fbtn = $('sseFoldBtn'), fbody = $('sseFoldBody');
+  if (fbtn && fbody && !fbtn._bound){
+    fbtn._bound = true;
+    const syncFold = (open) => {
+      fbtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      fbody.hidden = !open;
+      const sub = fbtn.querySelector('.sub');
+      if (sub) sub.textContent = open ? '点击收起' : '点开展开 · 可框选复制';
+    };
+    syncFold(false);
+    fbtn.addEventListener('click', () => {
+      syncFold(fbtn.getAttribute('aria-expanded') !== 'true');
+    });
+  }
 
   // 点位表本身也可点：点一下回到最新（解除锁定）
   const head = card.querySelector('.mini-t');
