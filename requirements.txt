@@ -1,5 +1,9 @@
 requests>=2.31.0
 
+# 腾讯快照 / 全A 破净率自算依赖（pb_snapshot.fetch_hs300_tencent / fetch_below_tencent）
+# 环境重置后若漏装，会静默降级到被封的东财与滞后的乐咕，导致当天数据抓不到。
+akshare>=1.14.0
+
 # IANA 时区库。脚本用 zoneinfo 取北京时间（Asia/Shanghai）。
 # Windows 的 Python 默认不自带 tzdata，缺了会退化为固定 UTC+8
 # （中国自 1991 年起无夏令时，两者等价），但装上更规范。

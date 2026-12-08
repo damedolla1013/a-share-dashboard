@@ -32,8 +32,19 @@ set "STAMP=undated"
 for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "Get-Date -Format yyyyMMdd" 2^>nul`) do set "STAMP=%%i"
 set "LOG=%LOGDIR%\refresh_%STAMP%.log"
 
-rem ---- lock: refuse to start if a previous run is still alive
+rem ---- lock: refuse to start if a previous run is still alive.
+rem      A run killed mid-way (power off / forced close) leaves the lock behind,
+rem      which silently skips every later run. Treat locks older than 3 hours
+rem      as stale and remove them before retrying.
 set "LOCK=%LOGDIR%\.running"
+if exist "%LOCK%\" (
+  set "LOCKSTATE=FRESH"
+  for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "$p='%LOCK%'; $t=(Get-Item $p).CreationTime; if(((Get-Date)-$t).TotalHours -gt 3){'STALE'}else{'FRESH'}" 2^>nul`) do set "LOCKSTATE=%%i"
+  if "!LOCKSTATE!"=="STALE" (
+    echo [%DATE% %TIME%] STALE lock removed (older than 3h).>> "%LOG%"
+    rmdir /s /q "%LOCK%" 2>nul
+  )
+)
 mkdir "%LOCK%" 2>nul
 if errorlevel 1 (
   echo [%DATE% %TIME%] SKIP: another refresh is already running.>> "%LOG%"
