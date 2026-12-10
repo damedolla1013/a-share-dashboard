@@ -13,19 +13,24 @@
 | 判断记录可查、跨设备可读 | `data/records.jsonl` 每个交易日一条；`data/positions.csv` 记录实际仓位 |
 | 别的电脑也能看 | GitHub Pages 静态托管（本地抓数后推送，服务器只部署），或直接拷走 `择时-评估体系(权益).html`（完全离线可用） |
 
-## 快速开始（本地）
+## 快速开始（本地 · 日常一键）
+
+**双击项目根目录的 `启动.bat`** 就够：
+
+1. 打开一个控制台窗口，跑一遍 `refresh_only.bat` 的完整链路（找 Python → 陈旧锁自动放行 → 抓数补洞 → 重建页面 → 提交推送）；
+2. 打印本次日志的最后 14 行 + 一行状态摘要（**数据日期 / PB / 破净率 / ERP / 上证 / 档位/目标/实际/偏离**）；
+3. 拉起本地服务 `http://127.0.0.1:8899/` 并用默认浏览器打开看板（根路径自动跳转到页面）；
+4. 窗口停住等你按键，方便看清是成功还是哪一步失败。
+
+计划任务哪天没跑（电脑睡眠、被锁挡住、依赖被重置），双击它就能补上，不用记命令。加参数 `启动.bat --no-pause` 则不等待按键。
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt      # 换过 Python 环境后先跑一次
 
-# 刷新数据并重建页面（数据已最新时约 1 秒，需要抓取时约 100 秒）
-python scripts/build_dashboard.py --auto
-
-# 完整作业：抓数 + 抗封锁重试 + 重建 + 提交推送（计划任务调用的就是它）
-python scripts/refresh_job.py
-
-# 打开页面（起本地 http 服务再开浏览器，8899 端口）
-open_dashboard.bat        # Windows：刷新 + 起服务 + 打开 http://127.0.0.1:8899/
+# 下面是它内部做的事，手动执行等价：
+python scripts/build_dashboard.py --auto   # 数据已最新时约 1 秒
+python scripts/refresh_job.py              # 抓数 + 重试 + 重建 + 推送
+open_dashboard.bat                         # 只打开页面（不刷新数据）
 ```
 
 页面数据全部内嵌，直接双击 `择时-评估体系(权益).html`（`file://`）也能看，但**「写入 positions.csv」需要 http/https 来源**——浏览器不允许 `file://` 页面写本地文件。所以本地要用 `open_dashboard.bat`（走 127.0.0.1），或直接开线上 Pages 地址。
@@ -33,6 +38,10 @@ open_dashboard.bat        # Windows：刷新 + 起服务 + 打开 http://127.0.0
 ## 目录结构
 
 ```
+启动.bat                  一键：刷新数据 + 打印状态 + 起服务并打开浏览器（日常用这个）
+open_dashboard.bat        只刷新一次数据并打开页面（不推送、不打印状态）
+refresh_only.bat          计划任务调用：静默刷新 + 写日志（不打开浏览器）
+run_hidden.vbs            配合计划任务隐藏控制台窗口
 择时-评估体系(权益).html  页面（数据全部内嵌，双击即可打开）
 index.html              Pages 根路径的跳转页
 .github/workflows/
@@ -41,6 +50,8 @@ scripts/
   pb_snapshot.py        数据抓取与序列生成（东财接口）
   build_dashboard.py    构建页面 + 决策记录
   serve.py              本地静态服务（127.0.0.1:8899，直写 positions.csv 需要 http 来源）
+  status_line.py        从页面数据块里压出一行状态摘要（启动.bat 用）
+  lock_guard.py         每日作业的锁守卫（陈旧锁 3 小时自动接管）
   gh_api.py             git push 不通时的 GitHub API 推送兜底
   refresh_job.py        每日作业：抓数 + 抗封锁重试 + 重建 + 提交推送
 data/
@@ -197,7 +208,7 @@ git push -u origin master
 | **仓库公开 = 数据公开** | 免费 Pages 要求公开仓库。若数据不宜公开，改用 Cloudflare Pages（支持私有仓库）或自建服务器 |
 | **CI 不抓数** | 部署工作流只做部署，不访问东财——这正是为了避开海外 IP 被封。代价是：本地电脑不开机时，站点就不会更新 |
 | **本地与远程推送冲突** | 本地任务会 `git push`；推不上去（冲突、或 `github.com` 被链路掐断）时会自动改用 **GitHub API 推送兜底**，见下节。仍失败时日志会给出原因 |
-| **定时任务延迟** | Windows 计划任务在 18:10 触发；若电脑当时关机/睡眠，当天不会更新，可手动双击 `refresh_only.bat` 补跑 |
+| **定时任务延迟** | Windows 计划任务在 18:10 触发；若电脑当时关机/睡眠，当天不会更新，**双击 `启动.bat` 补跑**（自动刷新 + 打印状态 + 打开页面） |
 
 ### 推送通道：git 优先，API 兜底
 

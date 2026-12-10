@@ -47,6 +47,16 @@ def page_url(port: int) -> str:
 class Handler(http.server.SimpleHTTPRequestHandler):
     """静态文件 + 禁缓存：每次刷新都拿到刚生成的页面，而不是浏览器缓存。"""
 
+    def do_GET(self) -> None:                            # noqa: D102
+        # 访问根路径直接跳到看板，避免先看到一眼目录列表
+        # （「启动.bat」打开的地址就是 http://127.0.0.1:8899/）。
+        if self.path in ("/", "/index.html", "/index.htm"):
+            self.send_response(302)
+            self.send_header("Location", "/" + urllib.parse.quote(PAGE))
+            self.end_headers()      # end_headers 里已统一加禁缓存头
+            return
+        super().do_GET()
+
     def end_headers(self) -> None:                       # noqa: D102
         self.send_header("Cache-Control", "no-store, max-age=0")
         super().end_headers()
