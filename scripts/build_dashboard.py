@@ -445,7 +445,7 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
     if not is_month_end:
         action, reason = "不动作", f"非月末评估窗口（本月最后交易日 {m_end}）"
     elif actual_pos is None:
-        action, reason = "不动作", "未填写真实仓位，不做偏离判断（仅看跨档）"
+        action, reason = "不动作", "未填写金额（无法推算仓位），不做偏离判断（仅看跨档）"
     elif not reasons:
         action, reason = "不动作", f"未跨档且偏离在 {P.DEV_BAND}% 内，档内不操作"
     else:
@@ -1367,11 +1367,6 @@ footer b{color:var(--tx2)}
       <input id="inOther" type="text" inputmode="decimal" value="0"
              title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
     </div>
-    <div class="field">
-      <label>真实仓位（%）</label>
-      <input id="inRealPos" type="text" inputmode="decimal" value=""
-             title="当前真实权益仓位（%）；支持 =110+(2*5/4) 回车计算，保留两位小数">
-    </div>
   </div>
   <table class="alloc-tbl" style="margin-top:12px">
     <thead><tr>
@@ -1384,14 +1379,15 @@ footer b{color:var(--tx2)}
     <button id="btnConfirm" class="on">确认</button>
   </div>
   <div class="alloc-status" id="allocStatus">–</div>
-  <div class="hint" id="allocHint">「真实仓位」是当前权益仓位的<b>唯一来源</b>，用于本期动作、偏离判断与决策记录；上方三类金额仅用于展示仓位分配比例。未填真实仓位时不做偏离判断（只看跨档）。金额留空按 0 计。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。确认后点<b>「写入 positions.csv」</b>（首次会让你选一次 data 目录），之后每次保存都直接写盘，无需再手工复制；日期重复时覆盖同日行。</div>
-  <div class="hint" style="margin-top:14px;letter-spacing:1px">真实仓位记录（按最新交易日）</div>
+  <div class="hint" id="allocHint">权益仓理由上方<b>三项金额直接推算</b>（权益 ÷ 三项合计），它是当前权益仓位的<b>唯一来源</b>，用于本期动作、偏离判断与决策记录。金额填元、万元或百分比都行，页面只取比例；三项全为 0 时不做偏离判断（只看跨档）。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。确认后点<b>「写入 positions.csv」</b>（首次会让你选一次 data 目录），之后每次保存都直接写盘；日期重复时覆盖同日行。<b>直写不可用时</b>（提示「目录无效」等），点<b>「下载 positions.csv」</b>把表格存到本地，覆盖项目里的 data\positions.csv，再跑一次刷新即可。</div>
+  <div class="hint" style="margin-top:14px;letter-spacing:1px">仓位台账（positions.csv，按交易日）</div>
   <table class="alloc-tbl" style="margin-top:8px">
     <thead><tr><th style="width:55%">日期</th><th>当前权益仓位</th></tr></thead>
     <tbody id="realPosRows"><tr><td colspan="2" style="color:var(--tx3)">暂无记录</td></tr></tbody>
   </table>
   <div class="alloc-actions" style="margin-top:10px">
     <button id="btnSavePos" class="on">写入 positions.csv</button>
+    <button id="btnDownloadPos">下载 positions.csv</button>
     <button id="btnPickDir">改目录</button>
     <span class="cap" id="csvLinkState" style="align-self:center;margin-left:2px">未连接</span>
   </div>
@@ -1865,7 +1861,7 @@ function equityRatio(){
   return a.sum > 0 ? a.eq / a.sum * 100 : 0;
 }
 
-/* ---------- 真实仓位（当前权益仓位的唯一来源） ---------- */
+/* ---------- 权益仓位（由三项金额推算，是当前仓位的唯一来源） ---------- */
 let realPosLocal = [];           // 本机已确认但未落盘的行 [{date, position}]
 
 function latestTradingDay(){ return D.dates[D.dates.length - 1]; }
@@ -1880,9 +1876,10 @@ function realPosHistory(){
   return Array.from(map.values()).sort((a, b) => a.date < b.date ? -1 : 1);
 }
 
+// 当前权益仓位 = 三项金额推算的比例（0~100）；三项全为 0 时视为未填
 function currentRealPos(){
-  const v = parseFloat($('inRealPos').value);
-  return isFinite(v) ? v : null;
+  const a = allocAmounts();
+  return a.sum > 0 ? a.eq / a.sum * 100 : null;
 }
 
 function renderRealPos(){
@@ -1905,10 +1902,12 @@ function renderAlloc(){
     '<td' + (i === 0 ? ' class="eq"' : '') + '><span class="v">' + fmt(v, 1) +
     '%</span><span class="cap">' + cap[i] + '</span></td>').join('');
   $('allocBadge').textContent = '权益 ' + fmt(pct[0], 1) + '%' + (allocConfirmed ? ' · 已确认' : ' · 草稿');
-  $('allocStatus').innerHTML = allocConfirmed
-    ? '<b>已确认</b>：权益占比已写入决策记录「实际」列并保存在本机' +
-      (allocSavedAt ? '（' + allocSavedAt + '）' : '') + '。'
-    : '<b>草稿</b>：权益占比仅用于试算，不写入决策记录「实际」列。';
+  $('allocStatus').innerHTML = a.sum > 0
+    ? (allocConfirmed
+        ? '<b>已确认</b>：权益仓位 <b>' + fmt(pct[0], 2) + '%</b> 已写入决策记录「实际」列并保存在本机' +
+          (allocSavedAt ? '（' + allocSavedAt + '）' : '') + '。'
+        : '<b>草稿</b>：权益仓位 ' + fmt(pct[0], 2) + '% 仅用于试算，不写入决策记录「实际」列。')
+    : '<b>未填金额</b>：三项金额全为 0，无法推算权益仓位，偏离判断与记录写入都会跳过。';
   $('btnDraft').classList.toggle('on', !allocConfirmed);
   $('btnConfirm').classList.toggle('on', allocConfirmed);
 }
@@ -1918,7 +1917,7 @@ function decide(){
   const pb = parseFloat($('inPb').value);
   const below = parseFloat($('inBelow').value);
   const erp = parseFloat($('inErp').value);
-  const pos = currentRealPos();            // 当前权益仓位 = 真实仓位（未填为 null）
+  const pos = currentRealPos();            // 当前权益仓位 = 金额推算（三项全 0 时为 null）
   const cap = 75;                          // 上限 = 规则表最高档（深度低估 75%）
   const today = activeDate();              // 查询日或最新日
   const capEff = cap;
@@ -2003,7 +2002,7 @@ const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#dca3a3',5:'#b4797f
 
 function render(){
   renderAlloc();          // 按三项金额算权益占比并刷新分配表
-  renderRealPos();        // 真实仓位记录表
+  renderRealPos();        // 仓位台账（positions.csv）
   const r = decide();
 
   // 头部
@@ -2031,7 +2030,7 @@ function render(){
   $('actMain').textContent = hasPos ? (r.doAct ? stepTxt : '不动') : '–';
   $('actMain').style.color = (hasPos && r.doAct) ? 'var(--ok)' : 'var(--tx3)';
   $('actMeta').textContent = !hasPos
-    ? '未填真实仓位：不做偏离判断（仅看跨档），填入后自动计算'
+    ? '未填金额（无法推算仓位）：不做偏离判断（仅看跨档），填入金额后自动计算'
     : (r.doAct
         ? '执行后 ' + fmt(r.newPos, 0) + '%（原 ' + fmt(r.pos, 0) + '%）'
         : (Math.abs(r.step) < 0.05 ? '已在目标' : '若执行 ' + stepTxt + ' → ' + fmt(r.pos + r.step, 0) + '%'));
@@ -2734,7 +2733,7 @@ function renderRecords(){
     const ratio = (rpNow === null ? '–' : fmt(rpNow, 2) + '%');
     const actual = allocConfirmed ? ratio
       : (r.position_actual != null ? Number(r.position_actual).toFixed(2) + '%' : '–');
-    const tip = allocConfirmed ? '已确认真实仓位 ' + ratio
+    const tip = allocConfirmed ? '已确认权益仓位 ' + ratio
       : (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(2) + '%' : '无历史记录');
     return '<tr>' +
       '<td class="mono">' + r.date + '</td>' +
@@ -2761,16 +2760,16 @@ function renderRecords(){
   }
 }
 
-['inPb','inBelow','inErp','inEq','inNonEq','inOther','inRealPos'].forEach(id => {
+['inPb','inBelow','inErp','inEq','inNonEq','inOther'].forEach(id => {
   $(id).addEventListener('input', render);
 });
 
 // 金额输入框：支持 =110+(2*5/4) 这类四则运算，回车出结果（两位小数）
-['inEq','inNonEq','inOther','inRealPos'].forEach(id => {
+['inEq','inNonEq','inOther'].forEach(id => {
   const el = $(id);
   const commit = () => {
     const raw = el.value.trim();
-    if (!raw){ el.value = (el.id === 'inRealPos' ? '' : '0.00'); render(); return; }
+    if (!raw){ el.value = '0.00'; render(); return; }
     if (raw[0] === '='){
       try{
         const v = calcExpr(raw);
@@ -2802,7 +2801,7 @@ $('btnDraft').addEventListener('click', () => {
 $('btnConfirm').addEventListener('click', () => {
   const rp = currentRealPos();
   if (rp === null){
-    alert('请先在「真实仓位（%）」里填写当前权益仓位');
+    alert('请先在上方填写权益金额与非权益金额（三项全为 0 时无法推算仓位）');
     return;
   }
   allocConfirmed = true;
@@ -2823,7 +2822,7 @@ $('btnConfirm').addEventListener('click', () => {
   savePositionsCsv(null);
 });
 
-/* ---------- 真实仓位：浏览器直写 data/positions.csv ----------
+/* ---------- 仓位台账：浏览器直写 data/positions.csv ----------
    用 File System Access API：首次点「写入 positions.csv」选一次 data 目录，
    句柄存进 IndexedDB，之后每次保存直接写盘（同日行覆盖），不再手工复制粘贴。
    页面刷新后句柄仍在，只需浏览器再确认一次权限。 */
@@ -2892,6 +2891,25 @@ function csvNote(html){
   h.style.display = ''; h.innerHTML = html;
 }
 function manualLine(day, pos){ return day + ',' + Number(pos).toFixed(2) + ',实际权益仓位'; }
+
+// 直写不可用时的兜底：把「页面已知台账 + 本机未落盘行 + 今天这行」合成一份 csv 供下载。
+// 与 writeCsv 同口径：日期 YYYY-MM-DD、按日期升序、同日只留一行。带 BOM 便于 Excel 认中文。
+function csvForDownload(day, pos){
+  const map = new Map();
+  (D.positions || []).forEach(p => {
+    if (!p || !p.date || p.position == null) return;
+    const d = normDate(p.date);
+    map.set(d, d + ',' + Number(p.position).toFixed(2) + ',' + (p.note || ''));
+  });
+  realPosLocal.forEach(p => {
+    if (!p || !p.date) return;
+    const d = normDate(p.date);
+    map.set(d, manualLine(d, p.position));
+  });
+  if (day && pos != null) map.set(normDate(day), manualLine(normDate(day), pos));
+  const rows = Array.from(map.keys()).sort().map(k => map.get(k));
+  return '\ufeffdate,position,note\n' + rows.join('\n') + '\n';
+}
 
 // allowPrompt：允许向浏览器要一次权限；allowPick：允许弹出目录选择器（必须有用户手势）
 async function getDataDir(allowPrompt, allowPick){
@@ -2969,7 +2987,7 @@ function markSaved(day, pos){
 
 async function savePositionsCsv(btn){
   const rp = currentRealPos();
-  if (rp === null){ alert('请先在「真实仓位（%）」里填写当前权益仓位'); return; }
+  if (rp === null){ alert('请先在上方填写权益金额与非权益金额（三项全为 0 时无法推算仓位）'); return; }
   const day = normDate(latestTradingDay());
   if (location.protocol === 'file:'){ fileProtoHint(); return; }
   if (!window.showDirectoryPicker){
@@ -3001,7 +3019,9 @@ async function savePositionsCsv(btn){
     if (name === 'AbortError'){
       csvState('已取消（未写入）', null);
     } else if (msg === 'NO_CSV'){
-      csvNote('所选目录里没找到 <b>positions.csv</b>。请重新点按钮，选中项目中的 <b>data</b> 目录。');
+      csvNote('所选目录里没找到 <b>positions.csv</b>（这个目录可能是错的，或文件被挪走了）。' +
+              '点 <b>「改目录」</b> 重新选项目里的 <b>data</b> 目录；' +
+              '不想再折腾浏览器，就直接点 <b>「下载 positions.csv」</b>，把下载到的文件覆盖到 <code>data/positions.csv</code>，再跑一次刷新。');
       csvState('目录无效 · 未找到 positions.csv', false);
     } else {
       csvNote('写入失败：' + msg + '　可手动把 <code>' + manualLine(day, rp) +
@@ -3014,6 +3034,31 @@ async function savePositionsCsv(btn){
 }
 
 $('btnSavePos').addEventListener('click', () => savePositionsCsv($('btnSavePos')));
+
+// 下载兜底：不依赖任何目录授权，任何浏览器/来源都能用
+$('btnDownloadPos').addEventListener('click', () => {
+  const rp = currentRealPos();
+  if (rp === null){
+    alert('请先在上方填写权益金额与非权益金额（三项全为 0 时无法推算仓位）');
+    return;
+  }
+  const day = normDate(latestTradingDay());
+  const text = csvForDownload(day, rp);
+  const total = text.replace(/^\ufeff/, '').trim().split('\n').length - 1;
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'positions.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  csvNote('已下载 <b>positions.csv</b>：含 <b>' + day + ' · ' + rp.toFixed(2) + '%</b>，共 ' + total + ' 条。' +
+          '<span style="color:var(--tx3)">把它覆盖到项目里的 <code>data/positions.csv</code>，' +
+          '再双击 <b>启动.bat</b> 刷新，页面与决策记录就会读到这条。</span>');
+  csvState('已下载 · 覆盖 data/positions.csv 后重跑刷新', null);
+});
 $('btnPickDir').addEventListener('click', async () => {
   if (!window.showDirectoryPicker){ alert('当前浏览器不支持选目录（需 Chrome / Edge）'); return; }
   try{
@@ -3077,22 +3122,22 @@ $('inErp').value = D.latest.erp;
 // 权益仓位来自「仓位比例分配」：默认权益=既有持仓、非权益补足到 100、其他=0
 (function initAlloc(){
   const p = (D.currentPosition != null ? D.currentPosition : null);
-  $('inRealPos').value = (p === null ? '' : Number(p).toFixed(2));
-  // 金额三栏仅作分配比例展示：默认与真实仓位对齐
+  // 三栏金额只用来推算比例：默认把上次台账的仓位铺成 权益/非权益 两项
   if (p !== null){
     $('inEq').value = Number(p).toFixed(2);
     $('inNonEq').value = (100 - Number(p)).toFixed(2);
   }
-  $('inOther').value = 0;
+  $('inOther').value = '0.00';
 })();
 // 恢复本机已确认的仓位分配与已删除记录
 (function restoreState(){
   try{
     const a = JSON.parse(localStorage.getItem(LS_ALLOC) || 'null');
     if (a && a.confirmed && Array.isArray(a.amounts) && a.amounts.length === 3){
-      $('inEq').value = a.amounts[0];
-      $('inNonEq').value = a.amounts[1];
-      $('inOther').value = a.amounts[2];
+      // 统一两位小数：之前直接塞原值，会出现 34981 与 47157.00 混排
+      $('inEq').value = Number(a.amounts[0]).toFixed(2);
+      $('inNonEq').value = Number(a.amounts[1]).toFixed(2);
+      $('inOther').value = Number(a.amounts[2]).toFixed(2);
       allocConfirmed = true;
       allocSavedAt = a.savedAt || null;
     }
@@ -3143,6 +3188,26 @@ $('posMain').parentElement.addEventListener('click', () => {
 });
 
 render();
+
+/* ---- 诊断钩子（只在 URL 带 #diag2 时生效，正常使用无副作用）----
+   把「推算仓位 / 今日行 / 下载条数 / 按钮是否存在」写进标题，
+   便于无截图环境或自动化核对改动是否生效。 */
+if (location.hash === '#diag2'){
+  setInterval(() => {
+    try{
+      const rp = currentRealPos();
+      const day = normDate(latestTradingDay());
+      const txt = rp == null ? '' : csvForDownload(day, rp);
+      document.title = 'DIAG rp=' + (rp == null ? 'null' : rp.toFixed(2)) +
+        ' day=' + day +
+        ' rows=' + (txt ? txt.trim().split('\n').length - 1 : 0) +
+        ' last=' + (txt ? txt.trim().split('\n').pop() : '') +
+        ' dl=' + (!!$('btnDownloadPos')) +
+        ' realposField=' + (!!$('inRealPos')) +
+        ' confirmed=' + (allocConfirmed ? 1 : 0);
+    }catch(e){ document.title = 'DIAG ERR ' + e.message; }
+  }, 700);
+}
 </script>
 </body>
 </html>
