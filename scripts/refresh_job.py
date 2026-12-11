@@ -220,7 +220,7 @@ def main() -> int:
         log("[ERROR] 所有重试均失败，保留现有数据不变")
         return 2
 
-    # 无论是否抓到新数据，都重建一次页面（保证 records.jsonl / positions.csv 的变更生效）
+    # 无论是否抓到新数据，都重建一次页面（页面数据整块内嵌，重算即最新）
     try:
         payload = B.build_payload(live=False, auto=False)
         out = B.write_dashboard(payload)          # 必须真正落盘，只算 payload 页面不会变

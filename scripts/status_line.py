@@ -90,16 +90,9 @@ def main() -> int:
 
     label = today.get("label")
     if label:
-        line = (f"    档位 {label} · {today.get('votes')} 票"
-                f" · 目标 {today.get('target')}%")
-        if today.get("position_actual") is not None:
-            line += f" | 实际 {today.get('position_actual')}%"
-        if today.get("deviation") is not None:
-            line += f" · 偏离 {today.get('deviation'):+.1f}%"
-        act = today.get("action") or ""
-        if act:
-            line += f" · 动作 {act}"
-        print(line)
+        # 只看行情：不再输出实际仓位 / 偏离 / 动作（个人仓位已移出本页）
+        print(f"    档位 {label} · {today.get('votes')} 票"
+              f" · 目标仓位 {today.get('target')}%")
 
     # 滞后提示：只按工作日算，周末不算落后；留 1 天余量给节假日。
     try:

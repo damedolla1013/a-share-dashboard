@@ -299,80 +299,6 @@ def _upsert_rows(path: Path, fieldnames: list[str], row: dict) -> None:
             w.writerow({k: rows[d].get(k, "") for k in fieldnames})
 
 
-# ---------------------------------------------------------------- 记录（落文件，跨设备可读）
-RECORDS = DATA / "records.jsonl"     # 每个交易日一条决策快照
-POSITIONS = DATA / "positions.csv"   # 手工维护：实际仓位变动
-
-
-def load_records() -> list[dict]:
-    if not RECORDS.exists():
-        return []
-    out: list[dict] = []
-    for line in RECORDS.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            out.append(json.loads(line))
-        except ValueError:
-            continue
-    return sorted(out, key=lambda r: r.get("date") or "")
-
-
-def upsert_record(rec: dict) -> bool:
-    """按 date 主键写入决策记录，已存在则覆盖。返回是否为新增。"""
-    rows = {r["date"]: r for r in load_records() if r.get("date")}
-    is_new = rec["date"] not in rows
-    rows[rec["date"]] = rec
-    DATA.mkdir(parents=True, exist_ok=True)
-    with RECORDS.open("w", encoding="utf-8") as fh:
-        for d in sorted(rows):
-            fh.write(json.dumps(rows[d], ensure_ascii=False) + "\n")
-    return is_new
-
-
-def norm_date(s: str | None) -> str:
-    """把 2026/12/2、2026.12.2、2026-12-02 统一成 2026-12-02；无法识别返回空串。
-
-    浏览器直写时用户可能用别的软件（Excel）改过 CSV，日期会被写成斜杠格式；
-    不做归一化会让字符串排序把「2026/12/2」排到「2026-12-31」之后，
-    使 as-of 仓位取到错误的一行。
-    """
-    t = (s or "").strip().replace("/", "-").replace(".", "-")
-    m = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", t)
-    if not m:
-        return ""
-    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-
-
-def load_positions() -> list[dict]:
-    """读取手工维护的仓位变动表。列：date,position,note
-
-    同一日期出现多行时，以文件中靠后的一行为准（与页面直写的「更新同日行」一致）。
-    """
-    if not POSITIONS.exists():
-        return []
-    out: dict[str, dict] = {}
-    with POSITIONS.open("r", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            d = norm_date(r.get("date"))
-            try:
-                p = float(r.get("position"))
-            except (TypeError, ValueError):
-                continue
-            if d:
-                out[d] = {"date": d, "position": p,
-                          "note": (r.get("note") or "").strip()}
-    return [out[k] for k in sorted(out)]
-
-
-def ensure_positions_file(default_pos: float) -> None:
-    """确保真实仓位台账存在。只写表头，不预置任何仓位——无记录即视为「空」。"""
-    if not POSITIONS.exists():
-        DATA.mkdir(parents=True, exist_ok=True)
-        POSITIONS.write_text("date,position,note\n", encoding="utf-8-sig")
-
-
 def _window_pct(dates: list[str], vals: list[float], i: int, years: int) -> tuple[float, int]:
     """第 i 天在滚动窗口内的分位（口径与页面 JS 完全一致：不含当日，<= 计为低于）。"""
     beg = (datetime.strptime(dates[i], "%Y-%m-%d")
@@ -387,19 +313,12 @@ def _window_pct(dates: list[str], vals: list[float], i: int, years: int) -> tupl
     return (le / n * 100 if n else float("nan")), n
 
 
-def _last_trading_day_of_month(ds: str) -> str:
-    d = datetime.strptime(ds, "%Y-%m-%d").date()
-    last = date(d.year + (d.month == 12), (d.month % 12) + 1, 1) - timedelta(days=1)
-    while last.weekday() >= 5:
-        last -= timedelta(days=1)
-    return last.strftime("%Y-%m-%d")
-
-
 def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
                      erp: list[float], tier_daily: list[int], i: int,
-                     cap: float, actual_pos: float) -> dict:
+                     cap: float) -> dict:
     """按主口径 5 年窗口算出第 i 天的档位、票数与目标仓位。
 
+    只看行情：不再产出「实际仓位 / 偏离 / 步长 / 动作」，个人仓位不进本页。
     规则与页面 JS 一一对应，改动时两边必须同步。
     """
     p_pb, n_pb = _window_pct(dates, pb, i, 5)
@@ -425,38 +344,6 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
 
     target = min(table_target, cap)
 
-    # 跨档：与该日前一交易日的档位比较（页面同口径）
-    prev_tier = tier_daily[i - 1] if i > 0 else None
-    cross = prev_tier is None or prev_tier != tier
-
-    m_end = _last_trading_day_of_month(dates[i])
-    is_month_end = dates[i] >= m_end
-    # 3A：没有真实仓位时不做偏离判断，只按「跨档」决定是否动作
-    dev = None if actual_pos is None else actual_pos - target
-    need_revert = False if dev is None else abs(dev) > P.DEV_BAND
-
-    reasons = []
-    if cross:
-        reasons.append("跨档：" + (P.RULES[prev_tier - 1]["label"] if prev_tier else "无记录")
-                       + " → " + P.RULES[tier - 1]["label"])
-    if need_revert:
-        reasons.append(f"偏离目标 {dev:+.1f}% > {P.DEV_BAND}%")
-
-    if not is_month_end:
-        action, reason = "不动作", f"非月末评估窗口（本月最后交易日 {m_end}）"
-    elif actual_pos is None:
-        action, reason = "不动作", "未填写金额（无法推算仓位），不做偏离判断（仅看跨档）"
-    elif not reasons:
-        action, reason = "不动作", f"未跨档且偏离在 {P.DEV_BAND}% 内，档内不操作"
-    else:
-        action, reason = "执行", "；".join(reasons)
-
-    if actual_pos is None:
-        step, new_pos = None, None
-    else:
-        step = max(-P.MAX_STEP, min(P.MAX_STEP, target - actual_pos))
-        new_pos = actual_pos + step if action == "执行" else actual_pos
-
     return {
         "date": dates[i],
         "pb": round(pb[i], 4),
@@ -472,16 +359,7 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
         "vote_rule": vote_rule,
         "target": round(target, 1),
         "cap": cap,
-        "position_actual": None if actual_pos is None else round(actual_pos, 2),
-        "position_after": None if new_pos is None else round(new_pos, 2),
-        "is_month_end": is_month_end,
-        "prev_tier": prev_tier,
-        "cross_tier": cross,
-        "deviation": None if dev is None else round(dev, 1),
-        "action": action,
-        "reason": reason,
     }
-
 
 
 def detect_gaps(P=None) -> list[str]:
@@ -673,33 +551,6 @@ def _refresh(P, cal: list[str]) -> dict:
             "date": day if not intraday else today}
 
 
-def rebuild_records(P, dates: list[str], pb: list[float], below: list[float],
-                    erp: list[float], daily: list[int], positions: list[dict]) -> int:
-    """按当前参数重算 records.jsonl 中【已存在】的记录（不新增日期）。
-
-    实际仓位按 as-of 取「该日期及之前最近一条」；没有则视为无仓位（3A）。
-    """
-    recs = load_records()
-    if not recs:
-        return 0
-    idx = {d: i for i, d in enumerate(dates)}
-    pos_sorted = sorted(positions, key=lambda x: x["date"])
-    n = 0
-    for rec in recs:
-        d = rec.get("date")
-        i = idx.get(d)
-        if i is None:
-            continue
-        ap = None
-        for item in pos_sorted:
-            if item["date"] <= d:
-                ap = item["position"]
-        dec = compute_decision(P, dates, pb, below, erp, daily, i, cap=75.0, actual_pos=ap)
-        upsert_record(dec)
-        n += 1
-    return n
-
-
 def build_payload(live: bool = False, auto: bool = False) -> dict:
     import pb_snapshot as P
 
@@ -762,9 +613,6 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         "voteLines": P.VOTE_LINES,
         "proxyLines": P.PROXY_LINES,
         "tierPos": {str(k): v for k, v in P.TIER_POS.items()},
-        "maxStep": P.MAX_STEP,
-        "devBand": P.DEV_BAND,
-        "defaultPosition": P.DEFAULT_POSITION,
     }
 
     # 上证指数（走势图 / 点位 / 年化表，只展示，不投票）
@@ -803,37 +651,14 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
 
     payload["latest"] = latest
 
-    # 历史档位（按主口径 5 年窗口逐日定档）：逐日数组 + 切换点列表
+    # 逐日档位只用于判定「今天」这一档，不再整条对外暴露
     daily = build_tier_daily(P, dates, payload["pb"])
-    payload["tierDaily"] = daily
-    payload["tierHistory"] = compress_tier_history(P, dates, payload["pb"], daily)
-
-    # ---- 决策记录：每个交易日写一条，落 records.jsonl（跨设备可读）
-    ensure_positions_file(P.DEFAULT_POSITION)
-    positions = load_positions()
-    # 只取「最新日期」的一条作为实际仓位；没有则为空（3A）
-    actual_pos = positions[-1]["position"] if positions else None
 
     i_last = len(dates) - 1
     dec = compute_decision(P, dates, payload["pb"], payload["below"], payload["erp"],
-                           daily, i_last, cap=75.0, actual_pos=actual_pos)
-    is_new = upsert_record(dec)
-    print(f"  决策记录：{dec['date']} 档位={dec['label']} "
-          f"票数={dec['votes']}/3 目标={dec['target']}% 动作={dec['action']}"
-          f"{'（新增）' if is_new else '（已存在，覆盖）'}")
-
-    # 5B：用当前参数（cap=75 + as-of 仓位）重算已有历史记录
-    try:
-        rebuilt = rebuild_records(P, dates, payload["pb"], payload["below"],
-                                  payload["erp"], daily, positions)
-        if rebuilt:
-            print(f"  历史记录重算：{rebuilt} 条")
-    except Exception as exc:                       # noqa: BLE001
-        print(f"  [警告] 历史记录重算失败：{exc}")
-
-    payload["records"] = load_records()
-    payload["positions"] = positions
-    payload["currentPosition"] = actual_pos
+                           daily, i_last, cap=75.0)
+    print(f"  今日研判：{dec['date']} 档位={dec['label']} "
+          f"票数={dec['votes']}/3 目标={dec['target']}%")
     payload["today"] = dec
 
     # 附加信息：样本量、分位参考线
@@ -875,29 +700,6 @@ def build_tier_daily(P, dates: list[str], pb_vals: list[float]) -> list[int]:
         le = sum(1 for k in range(j0, i) if pb_vals[k] <= cur)
         out.append(_tier_of(le / (i - j0) * 100, P.RULES))
     return out
-
-
-def compress_tier_history(P, dates: list[str], pb_vals: list[float],
-                          daily: list[int]) -> list[dict]:
-    """把逐日档位压缩成切换点，并记录每段持续交易日数。
-
-    滚动窗口分位在档界附近会来回抖动（1.54 与 1.55 之间就会换档），
-    因此每段都带 days 字段，前端可据此区分「实质切换」与「边界抖动」。
-    """
-    segs: list[dict] = []
-    start = 0
-    for i in range(1, len(daily) + 1):
-        if i == len(daily) or daily[i] != daily[start]:
-            segs.append({
-                "date": dates[start],
-                "end": dates[i - 1],
-                "tier": daily[start],
-                "label": P.RULES[daily[start] - 1]["label"],
-                "pb": round(pb_vals[start], 4),
-                "days": i - start,
-            })
-            start = i
-    return segs
 
 
 # ---------------------------------------------------------------- 主流程
@@ -994,9 +796,6 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 /* ---------- 顶部三数 ---------- */
 .hero{display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:14px}
 @media(max-width:760px){.hero{grid-template-columns:1fr}}
-/* 本期动作已移到「本期动作」卡片，此行为其数值头 */
-.act-head{display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:10px}
-.act-head .meta{margin-top:0;font-size:13.5px}
 .hero .box{background:linear-gradient(160deg,var(--veil) 0%,var(--veil2) 100%);
   border:1px solid var(--line);border-radius:10px;
   padding:16px 18px;position:relative;overflow:hidden;
@@ -1020,7 +819,6 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
   filter:blur(11px)}
 .hero .box.main .k{color:#f2fbff;font-size:15.5px;font-weight:800;letter-spacing:1.3px}
 .hero .box.main .meta{color:#eaf7fb;font-size:15px;font-weight:600}
-.hero .box.main .click-hint{color:#cfe8ee;font-size:13.5px;font-weight:500;opacity:1}
 .k{font-size:13px;color:var(--tx2);font-weight:600;letter-spacing:1px;margin-bottom:4px}
 .v{font-family:var(--song);font-weight:700;line-height:1.15}
 .v.big{font-size:50px;letter-spacing:-.5px;color:#ff5252;font-weight:900;
@@ -1031,7 +829,6 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 .meta{font-size:13px;color:var(--tx3);margin-top:6px}
 .tier-chip{display:inline-block;font-size:13px;font-weight:700;padding:2px 9px;
   border-radius:4px;color:#04231f;margin-bottom:6px;letter-spacing:.5px}
-.click-hint{font-size:12px;color:var(--tx3);margin-top:8px;opacity:.7}
 
 /* ---------- 历史日期查询 ---------- */
 .datebar{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
@@ -1070,9 +867,6 @@ h1{font-size:23px;font-weight:700;letter-spacing:1.5px;color:var(--tx);
 .field input[readonly]{color:var(--peacock-l)!important;background:rgba(0,0,0,.30)!important;
   border-style:dashed;cursor:default;font-weight:700}
 .field input[readonly]:focus{outline:none;border-color:var(--line)}
-/* 仓位比例分配：输入框内所有字符为白色 */
-#allocCard .field input{color:#fff;font-size:16.5px;letter-spacing:0}
-#allocCard .field input::placeholder{color:rgba(232,246,242,.35)}
 
 /* ---------- 表 ---------- */
 table{width:100%;border-collapse:collapse;font-size:14.5px}
@@ -1152,91 +946,6 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
   border-radius:3px;background:rgba(0,0,0,.13);color:#000;border:1px solid rgba(0,0,0,.42);
   margin-left:7px;vertical-align:1px}
 
-/* ---------- 档位历史表 ---------- */
-.seg-tbl{font-size:14px}
-.seg-tbl th{position:sticky;top:0;background:#062f2b;z-index:1}
-.seg-tbl td{padding:7px 9px;font-size:13.5px}
-.seg-tbl tbody tr:hover{background:rgba(45,212,191,.07)}
-.seg-tbl .dur{color:var(--tx3);font-size:12.5px}
-.seg-tbl .long{font-weight:700;color:var(--peacock-l)}
-.chip-sm{display:inline-block;font-size:12px;font-weight:700;padding:1.5px 7px;
-  border-radius:3px;white-space:nowrap}
-.scroll{max-height:340px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;
-  background:var(--sink)}
-.scroll::-webkit-scrollbar{width:8px}
-.scroll::-webkit-scrollbar-thumb{background:rgba(45,212,191,.35);border-radius:4px}
-.scroll::-webkit-scrollbar-track{background:rgba(0,0,0,.2)}
-
-/* ---------- 决策记录表 ---------- */
-.rec-wrap{max-height:330px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;
-  background:var(--sink)}
-.rec-wrap::-webkit-scrollbar{width:8px}
-.rec-wrap::-webkit-scrollbar-thumb{background:rgba(45,212,191,.35);border-radius:4px}
-.rec-tbl th{position:sticky;top:0;background:#062f2b;z-index:1;font-size:12px;padding:7px 8px}
-.rec-tbl td{padding:7px 8px;font-size:13.5px;white-space:nowrap}
-.rec-tbl tbody tr:hover{background:rgba(45,212,191,.07)}
-.rec-tbl td.num{font-size:14.5px;font-weight:600;letter-spacing:-.2px}
-.rec-tbl .chk{display:none;width:38px;text-align:center}
-.rec-tbl.edit .chk{display:table-cell}
-.rec-tbl .chk input{width:15px;height:15px;accent-color:var(--peacock);cursor:pointer;
-  vertical-align:middle}
-.mini-btn{font-family:var(--song);font-size:12px;font-weight:700;padding:3px 11px;
-  border-radius:5px;cursor:pointer;border:1px solid var(--line);background:var(--sink);
-  color:var(--tx2);letter-spacing:.4px;transition:.15s}
-.mini-btn:hover{border-color:var(--peacock);color:var(--peacock-l)}
-.mini-btn.danger{border-color:rgba(255,107,107,.42);color:#ff9b93}
-.mini-btn.danger:hover{background:rgba(255,107,107,.13);border-color:#ff6b6b}
-.rec-tbl .act-do{color:var(--peacock-l);font-weight:800}
-.rec-tbl .act-no{color:var(--tx3);font-weight:600}
-
-/* ---------- 小图 ---------- */
-/* 仓位比例分配表：孔雀绿系表头 + 分栏 + 突出权益格 */
-.alloc-tbl{width:100%;border-collapse:separate;border-spacing:0;margin-top:14px;
-  border:1px solid rgba(45,212,191,.28);border-radius:9px;overflow:hidden;
-  background:var(--sink);box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}
-.alloc-tbl th{font-size:13px;color:var(--peacock-l);font-weight:700;letter-spacing:1px;
-  padding:9px 6px;text-align:center;
-  background:linear-gradient(180deg,rgba(45,212,191,.17),rgba(45,212,191,.06));
-  border-bottom:1px solid rgba(45,212,191,.26)}
-.alloc-tbl th:first-child{border-left:none}
-.alloc-tbl th + th{border-left:1px solid rgba(126,224,206,.12)}
-.alloc-tbl td{text-align:center;padding:12px 6px;color:var(--tx);
-  background:rgba(0,0,0,.10);border-bottom:1px solid rgba(126,224,206,.07)}
-.alloc-tbl td + td{border-left:1px solid rgba(126,224,206,.12)}
-.alloc-tbl td .v{display:block;font-size:21px;font-weight:900;line-height:1.2;letter-spacing:-.4px}
-.alloc-tbl td .cap{display:block;font-size:11.5px;font-weight:400;color:var(--tx3);
-  margin-top:3px;letter-spacing:.8px}
-.alloc-tbl td.eq{background:rgba(255,82,82,.08)}
-.alloc-tbl td.eq .v{color:#ff5252}
-.alloc-tbl td.eq .cap{color:#d89a9a}
-.alloc-actions{display:flex;gap:9px;align-items:center;margin-top:12px;flex-wrap:wrap}
-.alloc-actions button{font-family:var(--song);font-size:13px;font-weight:700;padding:6px 16px;
-  border-radius:6px;cursor:pointer;border:1px solid var(--line);background:var(--sink);
-  color:var(--tx2);letter-spacing:.5px;transition:.15s}
-.alloc-actions button:hover{border-color:var(--peacock);color:var(--peacock-l)}
-.alloc-actions button.on{background:var(--peacock);border-color:var(--peacock);color:#04231f}
-.alloc-actions button.on.draft{background:#3d5a55;border-color:#3d5a55;color:var(--peacock-l)}
-.alloc-status{font-size:12.5px;color:var(--tx3);margin-top:7px;line-height:1.6}
-.alloc-status b{color:var(--peacock-l)}
-.mini-wrap{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-@media(max-width:900px){.mini-wrap{grid-template-columns:1fr}}
-.chart.mini{height:auto;cursor:crosshair}
-.mini-box{position:relative}
-.mini-t{font-size:16px;font-weight:800;color:var(--tx);margin-bottom:6px;
-  display:flex;justify-content:space-between;align-items:baseline;letter-spacing:.6px}
-.mini-t .now{font-family:var(--song);font-weight:900;color:var(--red);font-size:23px}
-.seg-tools{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
-.seg-tools button{font-size:13px;padding:4px 12px;border-radius:5px;cursor:pointer;
-  border:1px solid var(--line);background:var(--sink);color:var(--tx2);font-weight:600;
-  font-family:var(--song);transition:.15s;letter-spacing:.4px}
-.seg-tools button:hover{border-color:var(--peacock);color:var(--peacock-l)}
-.seg-tools button.on{background:var(--peacock);border-color:var(--peacock);
-  color:#04231f;font-weight:800}
-.seg-count{font-size:12.5px;color:var(--tx3);font-family:var(--song);margin-left:auto}
-.mark{font-weight:700}
-.y{color:var(--ok)} .n{color:var(--no)}
-.mono{font-family:var(--song)}
-
 /* ---------- 票卡 ---------- */
 .votes{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 @media(max-width:760px){.votes{grid-template-columns:1fr}}
@@ -1277,14 +986,6 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
 .ruler-tick{position:absolute;font-size:13px;color:var(--tx3);font-family:var(--song);
   transform:translateX(-50%);top:0}
 
-/* ---------- 动作 ---------- */
-.action{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:8px;
-  background:var(--sink);border-left:3px solid var(--tx3)}
-.action.go{background:rgba(45,212,191,.12);border-left-color:var(--peacock)}
-.action.stop{background:var(--sink2);border-left-color:var(--tx3)}
-.action .at{font-size:17px;font-weight:700;letter-spacing:.8px}
-.action .ad{font-size:13.5px;color:var(--tx2);margin-top:2px}
-
 .notes{margin-top:12px}
 .note{display:flex;gap:8px;font-size:13.5px;color:var(--tx2);padding:7px 0;
   border-top:1px dashed var(--line)}
@@ -1309,7 +1010,6 @@ footer b{color:var(--tx2)}
     <div class="tier-chip" id="tierChip">–</div>
     <div class="v big" id="posMain">–<small>%</small></div>
     <div class="meta" id="posMeta">–</div>
-    <div class="click-hint">点击数字 = 标记为本期已执行</div>
   </div>
 </div>
 
@@ -1346,52 +1046,6 @@ footer b{color:var(--tx2)}
     </div>
   </div>
   <div class="hint">改任一读数，下方分位、档位、票数、动作实时重算。分位由内嵌的 10 年日频序列现场计算，无需联网。</div>
-</div>
-
-<!-- 仓位比例分配 -->
-<div class="card" id="allocCard">
-  <div class="card-h"><h2>仓位比例分配</h2><span class="badge" id="allocBadge">权益仓位来源</span></div>
-  <div class="inputs">
-    <div class="field">
-      <label>权益金额</label>
-      <input id="inEq" type="text" inputmode="decimal" value="30"
-             title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
-    </div>
-    <div class="field">
-      <label>非权益金额</label>
-      <input id="inNonEq" type="text" inputmode="decimal" value="70"
-             title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
-    </div>
-    <div class="field">
-      <label>其他</label>
-      <input id="inOther" type="text" inputmode="decimal" value="0"
-             title="可直接输入数字，或输入 =110+(2*5/4) 后回车计算">
-    </div>
-  </div>
-  <table class="alloc-tbl" style="margin-top:12px">
-    <thead><tr>
-      <th>权益仓位</th><th>非权益仓位</th><th>其他</th>
-    </tr></thead>
-    <tbody><tr id="allocRow"></tr></tbody>
-  </table>
-  <div class="alloc-actions">
-    <button id="btnDraft" class="draft">确认草稿</button>
-    <button id="btnConfirm" class="on">确认</button>
-  </div>
-  <div class="alloc-status" id="allocStatus">–</div>
-  <div class="hint" id="allocHint">权益仓理由上方<b>三项金额直接推算</b>（权益 ÷ 三项合计），它是当前权益仓位的<b>唯一来源</b>，用于本期动作、偏离判断与决策记录。金额填元、万元或百分比都行，页面只取比例；三项全为 0 时不做偏离判断（只看跨档）。输入框支持四则运算：输入 <b>=110+(2*5/4)</b> 后回车，结果保留两位小数。确认后点<b>「写入 positions.csv」</b>（首次会让你选一次 data 目录），之后每次保存都直接写盘；日期重复时覆盖同日行。<b>直写不可用时</b>（提示「目录无效」等），点<b>「下载 positions.csv」</b>把表格存到本地，覆盖项目里的 data\positions.csv，再跑一次刷新即可。</div>
-  <div class="hint" style="margin-top:14px;letter-spacing:1px">仓位台账（positions.csv，按交易日）</div>
-  <table class="alloc-tbl" style="margin-top:8px">
-    <thead><tr><th style="width:55%">日期</th><th>当前权益仓位</th></tr></thead>
-    <tbody id="realPosRows"><tr><td colspan="2" style="color:var(--tx3)">暂无记录</td></tr></tbody>
-  </table>
-  <div class="alloc-actions" style="margin-top:10px">
-    <button id="btnSavePos" class="on">写入 positions.csv</button>
-    <button id="btnDownloadPos">下载 positions.csv</button>
-    <button id="btnPickDir">改目录</button>
-    <span class="cap" id="csvLinkState" style="align-self:center;margin-left:2px">未连接</span>
-  </div>
-  <div class="alloc-status" id="posCsvHint" style="display:none"></div>
 </div>
 
 <!-- 三窗口 -->
@@ -1488,26 +1142,6 @@ footer b{color:var(--tx2)}
   <div class="hint" id="grahamHint">数值越高，股票相对债券越便宜。</div>
 </div>
 
-<!-- 档位变化历史 -->
-<div class="card">
-  <div class="card-h"><h2>历史档位变化</h2><span class="badge">按 5 年窗口逐日定档</span></div>
-  <div class="seg-tools">
-    <button id="segAll">全部片段</button>
-    <button id="segMajor" class="on">仅实质切换 ≥10 日</button>
-    <span class="seg-count" id="segCount">–</span>
-  </div>
-  <div class="scroll">
-    <table class="seg-tbl">
-      <thead><tr>
-        <th>起始</th><th>结束</th><th>档位</th><th class="num">持续</th><th class="num">起始 PB</th>
-      </tr></thead>
-      <tbody id="tblSeg"></tbody>
-    </table>
-  </div>
-  <div class="hint">滚动分位在档界附近会来回抖动（PB 1.54 与 1.55 之间就会换档），
-    因此默认只显示持续 ≥10 个交易日的片段；点「全部片段」可看完整序列。</div>
-</div>
-
 <!-- 五档规则 -->
 <div class="card">
   <div class="card-h"><h2>五档规则表</h2><span class="badge">蓝条为当前档</span></div>
@@ -1518,51 +1152,6 @@ footer b{color:var(--tx2)}
     </tr></thead>
     <tbody></tbody>
   </table>
-</div>
-
-<!-- 动作 -->
-<div class="card">
-  <div class="card-h"><h2>本期动作</h2><span class="badge">月末看 · 跨档动 · ≤5%</span></div>
-  <div class="act-head">
-    <div class="v mid" id="actMain">–</div>
-    <div class="meta" id="actMeta">–</div>
-  </div>
-  <div class="action" id="actBox">
-    <div>
-      <div class="at" id="actTitle">–</div>
-      <div class="ad" id="actDesc">–</div>
-    </div>
-  </div>
-  <table style="margin-top:12px">
-    <tbody id="tblAct"></tbody>
-  </table>
-</div>
-
-<!-- 决策记录 -->
-<div class="card">
-  <div class="card-h"><h2>决策记录</h2>
-    <button class="mini-btn" id="btnRecEdit">编辑</button>
-    <button class="mini-btn danger" id="btnRecDel" style="display:none">确认删除</button>
-    <button class="mini-btn" id="btnRecCancel" style="display:none">取消</button>
-  </div>
-  <div class="rec-wrap">
-    <table class="rec-tbl">
-      <thead><tr>
-        <th>日期</th>
-        <th class="num">PB</th>
-        <th class="num">破净率</th>
-        <th class="num">ERP</th>
-        <th class="num">PB分位</th>
-        <th>档位</th>
-        <th class="num">实际</th>
-        <th class="num">目标</th>
-        <th>动作</th>
-        <th class="chk">勾选</th>
-      </tr></thead>
-      <tbody id="tblRec"></tbody>
-    </table>
-  </div>
-  <div class="hint" id="recHint"></div>
 </div>
 
 <!-- 提醒 -->
@@ -1577,7 +1166,6 @@ footer b{color:var(--tx2)}
   序列自 2016 年起自建（不复权价 ÷ 当期每股净资产），与中证指数官方 PB 可能存在小差异；<br>
   分位窗口取 3/5/10 年，主口径 5 年。分档表源自 2005 年以来经验刻度，制度变化可能改变估值中枢。<br>
   本页是查表工具，不是预测工具；仓位建议需结合资金用途与风险承受能力。<br>
-  <span style="opacity:.7">决策记录存于 data/records.jsonl；实际仓位存于 data/positions.csv，由页面「写入 positions.csv」直接写盘（首次选一次 data 目录，之后免选），换电脑可读。</span>
 </footer>
 
 </div>
@@ -1588,58 +1176,6 @@ const D = __DATA__;
 /* ---------- 工具 ---------- */
 const $ = id => document.getElementById(id);
 const fmt = (v, n) => (v === null || v === undefined || isNaN(v)) ? '–' : v.toFixed(n);
-
-/* ---------- 本机状态：仓位确认 / 决策记录删除 ---------- */
-const LS_ALLOC   = 'ashare_alloc_v1';
-const LS_DEL     = 'ashare_rec_deleted_v1';
-const LS_REALPOS = 'ashare_realpos_v1';
-let allocConfirmed = false;      // false=草稿，true=已确认（写入决策记录「实际」列）
-let allocSavedAt   = null;
-let recDeleted     = new Set();  // 编辑模式删除的记录日期
-let recEditMode    = false;
-
-/* ---------- 四则运算表达式解析（不支持 eval，递归下降） ---------- */
-function calcExpr(src){
-  let t = src.trim();
-  if (t[0] === '=') t = t.slice(1).trim();
-  if (!t) throw new Error('表达式为空');
-  let i = 0;
-  const ws = () => { while (i < t.length && /\s/.test(t[i])) i++; };
-  function factor(){
-    ws();
-    if (t[i] === '+'){ i++; return factor(); }
-    if (t[i] === '-'){ i++; return -factor(); }
-    if (t[i] === '('){
-      i++; const v = expr(); ws();
-      if (t[i] !== ')') throw new Error('括号不匹配');
-      i++; return v;
-    }
-    const m = /^(?:\d+(?:\.\d*)?|\.\d+)/.exec(t.slice(i));
-    if (!m) throw new Error('无法识别的字符：' + t[i]);
-    i += m[0].length;
-    return parseFloat(m[0]);
-  }
-  function term(){
-    let v = factor(); ws();
-    while (i < t.length && (t[i] === '*' || t[i] === '/')){
-      const op = t[i++], r = factor();
-      v = (op === '*') ? v * r : v / r; ws();
-    }
-    return v;
-  }
-  function expr(){
-    let v = term(); ws();
-    while (i < t.length && (t[i] === '+' || t[i] === '-')){
-      const op = t[i++], r = term();
-      v = (op === '+') ? v + r : v - r; ws();
-    }
-    return v;
-  }
-  const v = expr(); ws();
-  if (i < t.length) throw new Error('多余字符：' + t.slice(i));
-  if (!isFinite(v)) throw new Error('除数为 0 或结果溢出');
-  return v;
-}
 
 function subDays(dstr, days){
   const d = new Date(dstr + 'T00:00:00');
@@ -1679,13 +1215,7 @@ function lastTradingOnOrBefore(ds){
 function readingAt(ds){
   const i = idxOfDate(ds);
   if (i < 0) return null;
-  return { date: ds, pb: D.pb[i], below: D.below[i], erp: D.erp[i], tier: D.tierDaily[i] };
-}
-
-// 该日的前一个交易日的档位（用于跨档判断）
-function prevDayTier(ds){
-  const i = idxOfDate(ds);
-  return i > 0 ? D.tierDaily[i - 1] : null;
+  return { date: ds, pb: D.pb[i], below: D.below[i], erp: D.erp[i] };
 }
 
 function fillSelects(){
@@ -1848,76 +1378,11 @@ function positionFromVotes(tier, n){
   return { target: P[tier][0], rule: '0 票 → 已在最低档，取下限', eff: tier };
 }
 
-/* ---------- 仓位比例分配（权益仓位唯一来源） ---------- */
-function allocAmounts(){
-  const eq  = parseFloat($('inEq').value)    || 0;
-  const ne  = parseFloat($('inNonEq').value) || 0;
-  const ot  = parseFloat($('inOther').value) || 0;
-  return { eq, ne, ot, sum: eq + ne + ot };
-}
-// 当前权益仓位比例（0~100）；三项全为 0 时按 0 计
-function equityRatio(){
-  const a = allocAmounts();
-  return a.sum > 0 ? a.eq / a.sum * 100 : 0;
-}
-
-/* ---------- 权益仓位（由三项金额推算，是当前仓位的唯一来源） ---------- */
-let realPosLocal = [];           // 本机已确认但未落盘的行 [{date, position}]
-
-function latestTradingDay(){ return D.dates[D.dates.length - 1]; }
-
-function realPosHistory(){
-  const map = new Map();
-  (D.positions || []).forEach(p => {
-    if (p && p.date && p.position != null)
-      map.set(p.date, { date: p.date, position: Number(p.position), saved: true });
-  });
-  realPosLocal.forEach(p => map.set(p.date, { date: p.date, position: Number(p.position), saved: false }));
-  return Array.from(map.values()).sort((a, b) => a.date < b.date ? -1 : 1);
-}
-
-// 当前权益仓位 = 三项金额推算的比例（0~100）；三项全为 0 时视为未填
-function currentRealPos(){
-  const a = allocAmounts();
-  return a.sum > 0 ? a.eq / a.sum * 100 : null;
-}
-
-function renderRealPos(){
-  const tb = $('realPosRows');
-  if (!tb) return;
-  const rows = realPosHistory();
-  if (!rows.length){
-    tb.innerHTML = '<tr><td colspan="2" style="color:var(--tx3)">暂无记录</td></tr>';
-    return;
-  }
-  tb.innerHTML = rows.slice().reverse().map(p =>
-    '<tr><td>' + p.date + '</td><td><span class="v">' + fmt(p.position, 2) + '%</span>' +
-    (p.saved ? '' : '<span class="cap">未落盘</span>') + '</td></tr>').join('');
-}
-function renderAlloc(){
-  const a = allocAmounts();
-  const pct = a.sum > 0 ? [a.eq, a.ne, a.ot].map(v => v / a.sum * 100) : [0, 0, 0];
-  const cap = ['权益仓位比例', '非权益仓位比例', '其他比例'];
-  $('allocRow').innerHTML = pct.map((v, i) =>
-    '<td' + (i === 0 ? ' class="eq"' : '') + '><span class="v">' + fmt(v, 2) +
-    '%</span><span class="cap">' + cap[i] + '</span></td>').join('');
-  $('allocBadge').textContent = '权益 ' + fmt(pct[0], 2) + '%' + (allocConfirmed ? ' · 已确认' : ' · 草稿');
-  $('allocStatus').innerHTML = a.sum > 0
-    ? (allocConfirmed
-        ? '<b>已确认</b>：权益仓位 <b>' + fmt(pct[0], 2) + '%</b> 已写入决策记录「实际」列并保存在本机' +
-          (allocSavedAt ? '（' + allocSavedAt + '）' : '') + '。'
-        : '<b>草稿</b>：权益仓位 ' + fmt(pct[0], 2) + '% 仅用于试算，不写入决策记录「实际」列。')
-    : '<b>未填金额</b>：三项金额全为 0，无法推算权益仓位，偏离判断与记录写入都会跳过。';
-  $('btnDraft').classList.toggle('on', !allocConfirmed);
-  $('btnConfirm').classList.toggle('on', allocConfirmed);
-}
-
-/* ---------- 决策 ---------- */
+/* ---------- 决策（只看行情，不含个人仓位） ---------- */
 function decide(){
   const pb = parseFloat($('inPb').value);
   const below = parseFloat($('inBelow').value);
   const erp = parseFloat($('inErp').value);
-  const pos = currentRealPos();            // 当前权益仓位 = 金额推算（三项全 0 时为 null）
   const cap = 75;                          // 上限 = 规则表最高档（深度低估 75%）
   const today = activeDate();              // 查询日或最新日
   const capEff = cap;
@@ -1943,34 +1408,9 @@ function decide(){
   const pbTier = tierByPb(pb);                     // 绝对值粗筛（不参与定档）
   const conflict = pbTier !== main.tier;
   const tableTarget = main.target;                 // 表内落点（未被上限压制）
-  const target = Math.min(main.target, capEff);    // 最终建议
+  const target = Math.min(main.target, capEff);     // 最终建议
   const capped = main.target > capEff;
-
-  const mEnd = lastTradingDayOfMonth(today);
-  const isMonthEnd = today >= mEnd;
-  // 跨档判断统一口径：与该日「前一交易日」的档位比较。
-  // 不再读 localStorage —— 记录落文件（records.jsonl），换电脑也能复现。
   const lookback = queryDate !== null;
-  const pTier = prevDayTier(today);
-  const prev = pTier ? { tier: pTier } : null;
-  const crossTier = !prev || prev.tier !== main.tier;
-  const dev = pos === null ? null : pos - target;
-  const needRevert = dev === null ? false : Math.abs(dev) > D.devBand;
-
-  const reasons = [];
-  if (crossTier) reasons.push('跨档（' + (prev ? D.rules[prev.tier - 1].label : '无记录') + ' → ' + D.rules[main.tier - 1].label + '）');
-  if (needRevert) reasons.push('偏离目标 ' + (dev >= 0 ? '+' : '') + dev.toFixed(1) + '% > ' + D.devBand + '%');
-
-  let doAct = false, actTitle, actDesc;
-  if (!isMonthEnd){ actTitle = '不动作'; actDesc = '非月末评估窗口（本月最后交易日 ' + mEnd + '）'; }
-  else if (!reasons.length){ actTitle = '不动作'; actDesc = '未跨档且偏离在 ' + D.devBand + '% 内，档内不操作'; }
-  else { doAct = true; actTitle = '执行'; actDesc = reasons.join('；'); }
-
-  const delta = pos === null ? null : target - pos;
-  const step = pos === null ? null : Math.max(-D.maxStep, Math.min(D.maxStep, delta));
-  const newPos = (pos === null || !doAct) ? pos : pos + step;
-  const remain = (pos === null || newPos === null) ? null : target - newPos;
-  const periods = (delta === null || delta === 0) ? 0 : Math.ceil(Math.abs(delta) / D.maxStep);
 
   // 三窗口多数
   const tally = {};
@@ -1979,10 +1419,8 @@ function decide(){
   const consistent = Object.keys(tally).length === 1;
   const consTarget = Math.min(Math.min(...wins.map(w => w.target)), capEff);
 
-  return { pb, below, erp, pos, cap: capEff, today, wins, main, band, tableTarget, target, capped,
-           isMonthEnd, mEnd, crossTier, prev, dev, needRevert, doAct, actTitle, actDesc,
-           delta, step, newPos, remain, periods, majorTier, consistent, consTarget,
-           pbTier, conflict, lookback };
+  return { pb, below, erp, cap: capEff, today, wins, main, band, tableTarget, target, capped,
+           majorTier, consistent, consTarget, pbTier, conflict, lookback };
 }
 
 /* ---------- 渲染 ---------- */
@@ -2001,8 +1439,6 @@ const TIER_FG_TBL = {1:'#04231f',2:'#04231f',3:'#3d2c00',4:'#3d0000',5:'#000000'
 const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#dca3a3',5:'#b4797f'};
 
 function render(){
-  renderAlloc();          // 按三项金额算权益占比并刷新分配表
-  renderRealPos();        // 仓位台账（positions.csv）
   const r = decide();
 
   // 头部
@@ -2024,16 +1460,6 @@ function render(){
     '%，表内落点 ' + fmt(r.tableTarget, 0) + '%' +
     (r.tableTarget > r.cap ? '，超过 ' + r.cap + '% 上限，按 ' + r.cap + '%'
                            : '，上限 ' + r.cap + '%');
-
-  const hasPos = (r.pos !== null && r.step !== null);
-  const stepTxt = hasPos ? ((r.step >= 0 ? '+' : '') + r.step.toFixed(0) + '%') : '–';
-  $('actMain').textContent = hasPos ? (r.doAct ? stepTxt : '不动') : '–';
-  $('actMain').style.color = (hasPos && r.doAct) ? 'var(--ok)' : 'var(--tx3)';
-  $('actMeta').textContent = !hasPos
-    ? '未填金额（无法推算仓位）：不做偏离判断（仅看跨档），填入金额后自动计算'
-    : (r.doAct
-        ? '执行后 ' + fmt(r.newPos, 0) + '%（原 ' + fmt(r.pos, 0) + '%）'
-        : (Math.abs(r.step) < 0.05 ? '已在目标' : '若执行 ' + stepTxt + ' → ' + fmt(r.pos + r.step, 0) + '%'));
 
 
   // 三窗口
@@ -2100,25 +1526,6 @@ function render(){
   $('voteHint').textContent = '得票 ' + r.main.nv + '/3 → ' + r.main.rule +
     '。三项均为内嵌序列现场计算的真分位，非代理阈值。';
 
-  // 动作
-  const box = $('actBox');
-  box.className = 'action ' + (r.doAct ? 'go' : 'stop');
-  $('actTitle').textContent = r.actTitle;
-  $('actTitle').style.color = r.doAct ? 'var(--ok)' : 'var(--tx)';
-  $('actDesc').textContent = r.actDesc;
-  $('tblAct').innerHTML = [
-    [r.lookback ? '前日档位' : '跨档判断',
-      (r.prev ? D.rules[r.prev.tier - 1].label : '无记录') + ' → ' + D.rules[r.main.tier - 1].label,
-      r.crossTier ? '✅ 跨档' : '❌ 同档'],
-    ['偏离判断', (r.lookback ? '假设持仓 ' : '现仓 ') + fmt(r.pos, 0) + '% − 目标 ' + fmt(r.target, 0) + '% = ' +
-      (r.dev >= 0 ? '+' : '') + r.dev.toFixed(1) + '%',
-      r.needRevert ? '✅ 需回归' : '❌ 5% 内'],
-    ['单次上限', (r.doAct ? (r.step >= 0 ? '+' : '') + r.step.toFixed(1) + '% → ' +
-      fmt(r.newPos, 0) + '%' : '本期不动作'),
-      '≤ ' + D.maxStep + '%']
-  ].map(row => '<tr><td class="lbl" style="width:26%">' + row[0] + '</td>' +
-    '<td style="width:44%">' + row[1] + '</td><td style="width:30%">' + row[2] + '</td></tr>').join('');
-
   // 规则表（美化：色块 + 当前档蓝条 + 仓位区间加粗）
   const rb = $('tblRule').querySelector('tbody');
   rb.innerHTML = D.rules.map(rule => {
@@ -2164,33 +1571,27 @@ function render(){
   }
 
   renderSse();            // 上证指数（走势 + 点位 + 年化表）
-  renderSegments();
 
   // 提醒
   const notes = [];
   if (D.latest && D.latest.intraday) notes.push('⏱ 当前为盘中读数（' + D.latest.src +
     '），尚未纳入统计：按规则只采用 18:00 后的收盘数据入库，因此下方档位、' +
-    '分位与决策记录仍基于 ' + D.asOf + ' 的收盘数据。');
+    '分位与档位仍基于 ' + D.asOf + ' 的收盘数据。');
   if (r.conflict) notes.push('⚠ 绝对值与分位冲突：PB ' + r.pb.toFixed(4) +
     ' 按绝对值属「' + D.rules[r.pbTier - 1].label + '」，但分位 ' + fmt(r.main.pbPct, 1) +
     '% 属「' + D.rules[r.main.tier - 1].label + '」。按规则三以分位为准——' +
     '分位会自动适应估值尺子的缩短，绝对值不会。');
   if (r.lookback) notes.push('回看模式：以下为 ' + r.today +
-    ' 当日的档位与仓位建议，用于复盘。跨档判断取该日的前一交易日档位，' +
-    '不涉及你当前的真实持仓。');
-  else if (!r.isMonthEnd) notes.push('今日非月末（本月最后交易日 ' + r.mEnd + '），以上为推演，不产生实际调仓动作。');
+    ' 当日的分位、档位与目标仓位，用于复盘。');
   if (!r.consistent) notes.push('三窗口跨档，档位不稳健。主口径按 5 年取 ' + fmt(r.target, 0) +
     '%，保守口径 ' + fmt(r.consTarget, 0) + '%。');
   if (r.main.eff !== r.main.tier) notes.push('0 票触发降档：分位定档「' +
     D.rules[r.main.tier - 1].label + '」，执行档「' + D.rules[r.main.eff - 1].label + '」。');
-  if (Math.abs(r.remain) > 0.05 && r.doAct) notes.push('按每次 ≤' + D.maxStep + '% 节奏，还需 ' +
-    r.periods + ' 期到目标。');
   $('notesCard').style.display = notes.length ? '' : 'none';
   $('notes').innerHTML = notes.map((n, i) =>
     '<div class="note"><span class="i">' + (i + 1) + '</span><span>' + n + '</span></div>').join('');
 
   drawChart(r);
-  renderRecords();      // 决策记录「实际」列随权益占比实时刷新
 }
 
 /* ---------- 图表 ---------- */
@@ -2688,471 +2089,14 @@ function onMainLeave(ev){
   if (g) g.style.display = 'none';
 }
 
-/* ---------- 历史档位片段 ---------- */
-let segFilter = 'major';   // 'major' | 'all'
-
-function renderSegments(){
-  const rows = D.tierHistory.filter(s => segFilter === 'all' || s.days >= 10);
-  const total = D.tierHistory.length;
-  $('segCount').textContent = '显示 ' + rows.length + ' / ' + total + ' 段';
-  $('segAll').className = segFilter === 'all' ? 'on' : '';
-  $('segMajor').className = segFilter === 'major' ? 'on' : '';
-
-  // 最新的排前面
-  const view = rows.slice().reverse();
-  $('tblSeg').innerHTML = view.map(s =>
-    '<tr>' +
-    '<td class="mono">' + s.date + '</td>' +
-    '<td class="mono" style="color:var(--tx3)">' + s.end + '</td>' +
-    '<td><span class="chip-sm" style="background:' + TIER_BG[s.tier] +
-      ';color:' + TIER_FG_TBL[s.tier] + '">' + s.label + '</span></td>' +
-    '<td class="num dur' + (s.days >= 60 ? ' long' : '') + '">' + s.days + ' 日</td>' +
-    '<td class="num">' + s.pb.toFixed(4) + '</td></tr>'
-  ).join('');
-}
-
-$('segAll').addEventListener('click', () => { segFilter = 'all'; renderSegments(); });
-$('segMajor').addEventListener('click', () => { segFilter = 'major'; renderSegments(); });
-
-/* ---------- 决策记录表 ---------- */
-function renderRecords(){
-  const all = (D.records || []).filter(r => !recDeleted.has(r.date));
-  const recs = all.slice().reverse();   // 最新在前
-  const tb = $('tblRec');
-  document.querySelector('.rec-tbl').classList.toggle('edit', recEditMode);
-  if (!recs.length){
-    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--tx3);padding:18px">' +
-      '暂无记录，运行一次构建脚本后生成</td></tr>';
-    $('recHint').textContent = '每个交易日构建时会自动追加一条，落盘到 data/records.jsonl。';
-    return;
-  }
-  tb.innerHTML = recs.map(r => {
-    const t = r.tier || 3;
-    const doIt = r.action === '执行';
-    const rpNow = currentRealPos();
-    const ratio = (rpNow === null ? '–' : fmt(rpNow, 2) + '%');
-    const actual = allocConfirmed ? ratio
-      : (r.position_actual != null ? Number(r.position_actual).toFixed(2) + '%' : '–');
-    const tip = allocConfirmed ? '已确认权益仓位 ' + ratio
-      : (r.position_actual != null ? '历史记录 ' + Number(r.position_actual).toFixed(2) + '%' : '无历史记录');
-    return '<tr>' +
-      '<td class="mono">' + r.date + '</td>' +
-      '<td class="num">' + Number(r.pb).toFixed(4) + '</td>' +
-      '<td class="num">' + Number(r.below).toFixed(2) + '%</td>' +
-      '<td class="num">' + Number(r.erp).toFixed(2) + '%</td>' +
-      '<td class="num">' + (r.pb_pctl_5y != null ? Number(r.pb_pctl_5y).toFixed(1) + '%' : '–') + '</td>' +
-      '<td><span class="chip-sm" style="background:' + TIER_BG[t] +
-        ';color:' + TIER_FG_TBL[t] + '">' + (r.label || '') + '</span></td>' +
-      '<td class="num" title="' + tip + '">' + actual + '</td>' +
-      '<td class="num">' + Number(r.target).toFixed(0) + '%</td>' +
-      '<td class="' + (doIt ? 'act-do' : 'act-no') + '">' + r.action + '</td>' +
-      '<td class="chk"><input type="checkbox" class="rec-chk" data-date="' + r.date + '"></td>' +
-      '</tr>';
-  }).join('');
-
-  const last = all[all.length - 1];
-  if (last){
-    $('recHint').textContent = recEditMode
-      ? '编辑模式：勾选后可单选/多选，点「确认删除」移除所选记录；删除仅在本机浏览器生效，不影响 data/records.jsonl。'
-      : '最近一条：' + last.date + ' 判「' + last.label + '」→ ' + last.action +
-        '（' + last.reason + '）。「实际」列' +
-        (allocConfirmed ? '显示已确认的权益占比。' : '显示历史实际仓位（草稿不写入）。');
-  }
-}
-
-['inPb','inBelow','inErp','inEq','inNonEq','inOther'].forEach(id => {
+['inPb','inBelow','inErp'].forEach(id => {
   $(id).addEventListener('input', render);
-});
-
-// 金额输入框：支持 =110+(2*5/4) 这类四则运算，回车出结果（两位小数）
-['inEq','inNonEq','inOther'].forEach(id => {
-  const el = $(id);
-  const commit = () => {
-    const raw = el.value.trim();
-    if (!raw){ el.value = '0.00'; render(); return; }
-    if (raw[0] === '='){
-      try{
-        const v = calcExpr(raw);
-        el.value = v.toFixed(2);
-        el.title = raw + ' = ' + v.toFixed(2);
-        render();
-      }catch(err){
-        el.title = '计算失败：' + err.message + '（支持 + - * / 与括号）';
-        el.style.borderColor = '#ff6b6b';
-        setTimeout(() => { el.style.borderColor = ''; }, 1000);
-      }
-    } else if (!isNaN(parseFloat(raw))){
-      el.value = parseFloat(raw).toFixed(2);
-      render();
-    }
-  };
-  el.addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); commit(); } });
-  el.addEventListener('blur', () => { if (el.value.trim()[0] === '=') commit(); });
-});
-
-// 仓位比例分配：确认草稿 / 确认
-$('btnDraft').addEventListener('click', () => {
-  allocConfirmed = false; allocSavedAt = null;
-  try{ localStorage.removeItem(LS_ALLOC); }catch(e){}
-  const h = $('posCsvHint');
-  if (h){ h.style.display = 'none'; h.innerHTML = ''; }
-  render();
-});
-$('btnConfirm').addEventListener('click', () => {
-  const rp = currentRealPos();
-  if (rp === null){
-    alert('请先在上方填写权益金额与非权益金额（三项全为 0 时无法推算仓位）');
-    return;
-  }
-  allocConfirmed = true;
-  allocSavedAt = new Date().toLocaleString('zh-CN');
-  const a = allocAmounts();
-  const day = normDate(latestTradingDay());
-  realPosLocal = realPosLocal.filter(x => normDate(x.date) !== day);
-  realPosLocal.push({ date: day, position: Number(rp.toFixed(2)) });
-  try{
-    localStorage.setItem(LS_ALLOC, JSON.stringify({
-      confirmed: true, amounts: [a.eq, a.ne, a.ot],
-      savedAt: allocSavedAt
-    }));
-    localStorage.setItem(LS_REALPOS, JSON.stringify(realPosLocal));
-  }catch(e){}
-  render();
-  // 落盘：已授权的目录直接写入；未授权则提示点按钮授权一次
-  savePositionsCsv(null);
-});
-
-/* ---------- 仓位台账：浏览器直写 data/positions.csv ----------
-   用 File System Access API：首次点「写入 positions.csv」选一次 data 目录，
-   句柄存进 IndexedDB，之后每次保存直接写盘（同日行覆盖），不再手工复制粘贴。
-   页面刷新后句柄仍在，只需浏览器再确认一次权限。 */
-const IDB_NAME = 'ashare_fs_handles_v1', IDB_STORE = 'handles';
-const ONLINE_URL = 'https://damedolla1013.github.io/a-share-dashboard/';
-const PAGE_NAME = '择时-评估体系(权益).html';
-
-// file:// 直接双击打开时，浏览器禁止网页写本地文件（File System Access 需 http/https）
-function fileProtoHint(){
-  csvState('file:// 方式打开 · 浏览器禁止写盘', false);
-  csvNote('当前是双击本地文件（<b>file://</b>）打开的，浏览器不允许网页写本地文件，' +
-    '因此「写入 positions.csv」不可用。换成下面任一方式打开本页即可直写' +
-    '（页面数据是内嵌的，两种方式内容完全一致）：<br>' +
-    '· 本地服务：<a href="http://127.0.0.1:8899/' + encodeURIComponent(PAGE_NAME) +
-    '" style="color:var(--peacock-l)">http://127.0.0.1:8899</a>' +
-    '（双击 open_dashboard.bat 会自动起）<br>' +
-    '· 线上页面：<a href="' + ONLINE_URL + '" target="_blank" style="color:var(--peacock-l)">' +
-    ONLINE_URL + '</a><br>' +
-    '只想手工记的话，把 <code>日期,仓位,实际权益仓位</code> 追加到 data/positions.csv 末行。');
-}
-
-function idbOpen(){
-  return new Promise((res, rej) => {
-    const q = indexedDB.open(IDB_NAME, 1);
-    q.onupgradeneeded = () => {
-      const db = q.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
-    };
-    q.onsuccess = () => res(q.result);
-    q.onerror = () => rej(q.error);
-  });
-}
-async function idbGet(k){
-  const db = await idbOpen();
-  return new Promise((res, rej) => {
-    const rq = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(k);
-    rq.onsuccess = () => res(rq.result);
-    rq.onerror = () => rej(rq.error);
-  });
-}
-async function idbPut(k, v){
-  const db = await idbOpen();
-  return new Promise((res, rej) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(v, k);
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(tx.error);
-  });
-}
-
-// 与 Python 端 norm_date 同口径：2026/12/2、2026.12.2 → 2026-12-02
-function normDate(s){
-  const m = String(s || '').trim().replace(/[\/.]/g, '-').match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2)
-           : String(s || '').trim();
-}
-function csvState(txt, ok){
-  const el = $('csvLinkState'); if (!el) return;
-  el.textContent = txt;
-  el.style.color = ok === true ? 'var(--ok)' : (ok === false ? 'var(--no)' : 'var(--tx3)');
-  // 诊断钩子：URL 带 #diag 时把状态同步到标题，方便自动核对是否已连接
-  if (location.hash === '#diag') document.title = 'CSVSTATE ' + txt;
-}
-function csvNote(html){
-  const h = $('posCsvHint'); if (!h) return;
-  h.style.display = ''; h.innerHTML = html;
-}
-function manualLine(day, pos){ return day + ',' + Number(pos).toFixed(2) + ',实际权益仓位'; }
-
-// 直写不可用时的兜底：把「页面已知台账 + 本机未落盘行 + 今天这行」合成一份 csv 供下载。
-// 与 writeCsv 同口径：日期 YYYY-MM-DD、按日期升序、同日只留一行。带 BOM 便于 Excel 认中文。
-function csvForDownload(day, pos){
-  const map = new Map();
-  (D.positions || []).forEach(p => {
-    if (!p || !p.date || p.position == null) return;
-    const d = normDate(p.date);
-    map.set(d, d + ',' + Number(p.position).toFixed(2) + ',' + (p.note || ''));
-  });
-  realPosLocal.forEach(p => {
-    if (!p || !p.date) return;
-    const d = normDate(p.date);
-    map.set(d, manualLine(d, p.position));
-  });
-  if (day && pos != null) map.set(normDate(day), manualLine(normDate(day), pos));
-  const rows = Array.from(map.keys()).sort().map(k => map.get(k));
-  return '\ufeffdate,position,note\n' + rows.join('\n') + '\n';
-}
-
-// allowPrompt：允许向浏览器要一次权限；allowPick：允许弹出目录选择器（必须有用户手势）
-async function getDataDir(allowPrompt, allowPick){
-  let dir = null;
-  try { dir = await idbGet('dataDir'); } catch(e){}
-  if (dir){
-    try{
-      let st = await dir.queryPermission({ mode: 'readwrite' });
-      if (st === 'prompt' && allowPrompt) st = await dir.requestPermission({ mode: 'readwrite' });
-      if (st === 'granted') return dir;
-    }catch(e){}
-  }
-  if (!allowPick || !window.showDirectoryPicker) return null;
-  dir = await window.showDirectoryPicker({ id: 'ashare-data', mode: 'readwrite', startIn: 'documents' });
-  await idbPut('dataDir', dir).catch(() => {});
-  return dir;
-}
-
-// 兼容两种选法：直接选 data 目录，或选项目根目录（里面还有一层 data/）
-async function findCsv(dir){
-  try { return { fh: await dir.getFileHandle('positions.csv'), dir }; } catch(e){}
-  try {
-    const sub = await dir.getDirectoryHandle('data');
-    return { fh: await sub.getFileHandle('positions.csv'), dir: sub };
-  } catch(e){}
-  throw new Error('NO_CSV');
-}
-
-// 读改写：同日行覆盖、日期统一成 YYYY-MM-DD、按日期升序、无法解析的行原样留在末尾
-async function writeCsv(target, day, pos){
-  const fh = target.fh;
-  const raw = await (await fh.getFile()).text();
-  const lines = raw.replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim() !== '');
-  let header = 'date,position,note';
-  const body = [];
-  lines.forEach((l, i) => {
-    if (i === 0 && /^\s*date\s*,/i.test(l)) header = l.trim();
-    else body.push(l);
-  });
-  const key = normDate(day);
-  let replaced = false;
-  const seen = new Map(), extra = [];
-  body.forEach(l => {
-    const c = l.split(',');
-    const d = normDate(c[0]);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)){ extra.push(l); return; }
-    c[0] = d;
-    if (d === key){
-      c[1] = Number(pos).toFixed(2);
-      if (!c[2] || !String(c[2]).trim()) c[2] = '实际权益仓位';   // 保留原有备注
-      replaced = true;
-    }
-    seen.set(d, c.join(','));           // 同日多行：靠后的覆盖靠前的
-  });
-  if (!replaced) seen.set(key, manualLine(key, pos));
-  const out = Array.from(seen.keys()).sort().map(k => seen.get(k)).concat(extra);
-  const w = await fh.createWritable();
-  await w.write(header + '\n' + out.join('\n') + '\n');
-  await w.close();
-  return { replaced, total: seen.size, dirName: (target.dir && target.dir.name) || 'data' };
-}
-
-// 写入成功后让页面立刻显示「已落盘」，不再留「未落盘」标记
-function markSaved(day, pos){
-  const d = normDate(day);
-  realPosLocal = realPosLocal.filter(x => normDate(x.date) !== d);
-  try { localStorage.setItem(LS_REALPOS, JSON.stringify(realPosLocal)); } catch(e){}
-  if (Array.isArray(D.positions)){
-    D.positions = D.positions.filter(p => normDate(p.date) !== d);
-    D.positions.push({ date: d, position: Number(Number(pos).toFixed(2)), note: '实际权益仓位' });
-    D.positions.sort((a, b) => normDate(a.date) < normDate(b.date) ? -1 : 1);
-  }
-  renderRealPos();
-}
-
-async function savePositionsCsv(btn){
-  const rp = currentRealPos();
-  if (rp === null){ alert('请先在上方填写权益金额与非权益金额（三项全为 0 时无法推算仓位）'); return; }
-  const day = normDate(latestTradingDay());
-  if (location.protocol === 'file:'){ fileProtoHint(); return; }
-  if (!window.showDirectoryPicker){
-    csvNote('当前浏览器不支持直写文件（需 Chrome / Edge）。请手动把 <code>' +
-            manualLine(day, rp) + '</code> 追加到 data/positions.csv 末行。');
-    csvState('此浏览器不支持直写', false);
-    return;
-  }
-  const label = btn ? btn.textContent : '';
-  if (btn){ btn.disabled = true; btn.textContent = '写入中…'; }
-  try{
-    const dir = await getDataDir(true, !!btn);
-    if (!dir){
-      csvNote('已记录 <b>' + day + ' · ' + rp.toFixed(2) + '%</b>（仅存本机，未落盘）。点「写入 positions.csv」，' +
-              '选中项目里的 <b>data</b> 目录（或项目根目录）授权一次即可直接写盘。');
-      csvState('未连接 · 点「写入 positions.csv」授权目录', null);
-      return;
-    }
-    const target = await findCsv(dir);
-    const r = await writeCsv(target, day, rp);
-    markSaved(day, rp);
-    csvNote('✓ 已写入 <b>' + r.dirName + '/positions.csv</b>：<b>' + day + ' · ' + rp.toFixed(2) + '%</b>（' +
-            (r.replaced ? '更新同日行' : '新增一行') + '，现共 ' + r.total + ' 条）。' +
-            '<span style="color:var(--tx3)"> 重新运行 build_dashboard.py 即读到这条。</span>');
-    csvState('已连接 · ' + r.dirName + '/positions.csv', true);
-  }catch(e){
-    const name = (e && e.name) || '';
-    const msg = (e && e.message) || String(e);
-    if (name === 'AbortError'){
-      csvState('已取消（未写入）', null);
-    } else if (msg === 'NO_CSV'){
-      csvNote('所选目录里没找到 <b>positions.csv</b>（这个目录可能是错的，或文件被挪走了）。' +
-              '点 <b>「改目录」</b> 重新选项目里的 <b>data</b> 目录；' +
-              '不想再折腾浏览器，就直接点 <b>「下载 positions.csv」</b>，把下载到的文件覆盖到 <code>data/positions.csv</code>，再跑一次刷新。');
-      csvState('目录无效 · 未找到 positions.csv', false);
-    } else {
-      csvNote('写入失败：' + msg + '　可手动把 <code>' + manualLine(day, rp) +
-              '</code> 追加到 data/positions.csv。');
-      csvState('写入失败', false);
-    }
-  } finally {
-    if (btn){ btn.disabled = false; btn.textContent = label || '写入 positions.csv'; }
-  }
-}
-
-$('btnSavePos').addEventListener('click', () => savePositionsCsv($('btnSavePos')));
-
-// 下载兜底：不依赖任何目录授权，任何浏览器/来源都能用
-$('btnDownloadPos').addEventListener('click', () => {
-  const rp = currentRealPos();
-  if (rp === null){
-    alert('请先在上方填写权益金额与非权益金额（三项全为 0 时无法推算仓位）');
-    return;
-  }
-  const day = normDate(latestTradingDay());
-  const text = csvForDownload(day, rp);
-  const total = text.replace(/^\ufeff/, '').trim().split('\n').length - 1;
-  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'positions.csv';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-  csvNote('已下载 <b>positions.csv</b>：含 <b>' + day + ' · ' + rp.toFixed(2) + '%</b>，共 ' + total + ' 条。' +
-          '<span style="color:var(--tx3)">把它覆盖到项目里的 <code>data/positions.csv</code>，' +
-          '再双击 <b>启动.bat</b> 刷新，页面与决策记录就会读到这条。</span>');
-  csvState('已下载 · 覆盖 data/positions.csv 后重跑刷新', null);
-});
-$('btnPickDir').addEventListener('click', async () => {
-  if (!window.showDirectoryPicker){ alert('当前浏览器不支持选目录（需 Chrome / Edge）'); return; }
-  try{
-    const dir = await window.showDirectoryPicker({ id: 'ashare-data', mode: 'readwrite', startIn: 'documents' });
-    await idbPut('dataDir', dir);
-    const t = await findCsv(dir).catch(() => null);
-    csvState(t ? '已连接 · ' + ((t.dir && t.dir.name) || 'data') + '/positions.csv'
-               : '已选目录，但没找到 positions.csv', !!t);
-    csvNote(t ? '已绑定 <b>' + ((t.dir && t.dir.name) || 'data') + '/positions.csv</b>，' +
-                '之后点「写入 positions.csv」就直接覆盖写入。'
-              : '所选目录里没有 positions.csv，请选项目里的 data 目录。');
-  }catch(e){ if ((e && e.name) !== 'AbortError') csvState('选目录失败', false); }
-});
-
-// 打开页面时恢复已授权的目录（不弹窗，只查权限状态）
-(async function initCsvState(){
-  if (location.protocol === 'file:'){ fileProtoHint(); return; }
-  if (!window.showDirectoryPicker){ csvState('此浏览器不支持直写，需 Chrome / Edge', false); return; }
-  try{
-    const dir = await getDataDir(false, false);
-    if (!dir){ csvState('未连接 · 首次点「写入 positions.csv」选 data 目录', null); return; }
-    const t = await findCsv(dir).catch(() => null);
-    csvState(t ? '已连接 · ' + ((t.dir && t.dir.name) || 'data') + '/positions.csv'
-               : '已连接目录，未找到 positions.csv', !!t);
-  }catch(e){ csvState('未连接', null); }
-})();
-
-// 决策记录：编辑 / 勾选删除
-$('btnRecEdit').addEventListener('click', () => {
-  recEditMode = true;
-  $('btnRecEdit').style.display = 'none';
-  $('btnRecDel').style.display = '';
-  $('btnRecCancel').style.display = '';
-  renderRecords();
-});
-$('btnRecCancel').addEventListener('click', () => {
-  recEditMode = false;
-  $('btnRecEdit').style.display = '';
-  $('btnRecDel').style.display = 'none';
-  $('btnRecCancel').style.display = 'none';
-  renderRecords();
-});
-$('btnRecDel').addEventListener('click', () => {
-  const picked = Array.from(document.querySelectorAll('.rec-chk:checked')).map(c => c.dataset.date);
-  if (!picked.length){ $('recHint').textContent = '请先勾选要删除的记录（可单选或多选）。'; return; }
-  picked.forEach(d => recDeleted.add(d));
-  try{ localStorage.setItem(LS_DEL, JSON.stringify(Array.from(recDeleted))); }catch(e){}
-  recEditMode = false;
-  $('btnRecEdit').style.display = '';
-  $('btnRecDel').style.display = 'none';
-  $('btnRecCancel').style.display = 'none';
-  renderRecords();
-  $('recHint').textContent = '已删除 ' + picked.length + ' 条记录（' + picked.join('、') +
-    '），仅在本机生效；刷新页面后仍保持删除。';
 });
 
 // 初始化
 $('inPb').value = D.latest.pb;
 $('inBelow').value = D.latest.below;
 $('inErp').value = D.latest.erp;
-// 权益仓位来自「仓位比例分配」：默认权益=既有持仓、非权益补足到 100、其他=0
-(function initAlloc(){
-  const p = (D.currentPosition != null ? D.currentPosition : null);
-  // 三栏金额只用来推算比例：默认把上次台账的仓位铺成 权益/非权益 两项
-  if (p !== null){
-    $('inEq').value = Number(p).toFixed(2);
-    $('inNonEq').value = (100 - Number(p)).toFixed(2);
-  }
-  $('inOther').value = '0.00';
-})();
-// 恢复本机已确认的仓位分配与已删除记录
-(function restoreState(){
-  try{
-    const a = JSON.parse(localStorage.getItem(LS_ALLOC) || 'null');
-    if (a && a.confirmed && Array.isArray(a.amounts) && a.amounts.length === 3){
-      // 统一两位小数：之前直接塞原值，会出现 34981 与 47157.00 混排
-      $('inEq').value = Number(a.amounts[0]).toFixed(2);
-      $('inNonEq').value = Number(a.amounts[1]).toFixed(2);
-      $('inOther').value = Number(a.amounts[2]).toFixed(2);
-      allocConfirmed = true;
-      allocSavedAt = a.savedAt || null;
-    }
-  }catch(e){}
-  try{
-    const d = JSON.parse(localStorage.getItem(LS_DEL) || '[]');
-    if (Array.isArray(d)) recDeleted = new Set(d);
-  }catch(e){}
-  try{
-    const rp = JSON.parse(localStorage.getItem(LS_REALPOS) || '[]');
-    if (Array.isArray(rp)) realPosLocal = rp.filter(x => x && x.date);
-  }catch(e){}
-})();
-renderRecords();
-
 // 日期查询初始化
 fillSelects();
 $('dLimit').textContent = D.dates[D.dates.length - 1];
@@ -3175,39 +2119,7 @@ $('btnLatest').addEventListener('click', backToLatest);
   $(id).addEventListener('keydown', e => { if (e.key === 'Enter') doQuery(); });
 });
 
-// 点击顶部仓位卡片：把建议仓位带入「仓位比例分配」（令权益占比 = 建议仓位，仅试算）
-$('posMain').parentElement.style.cursor = 'pointer';
-$('posMain').parentElement.title = '点击把建议仓位带入「仓位比例分配」（令权益占比=建议仓位，仅用于试算）';
-$('posMain').parentElement.addEventListener('click', () => {
-  const r = decide();
-  const t = Number(r.target.toFixed(1));
-  $('inEq').value = t;
-  $('inNonEq').value = 100 - t;
-  $('inOther').value = 0;
-  render();
-});
-
 render();
-
-/* ---- 诊断钩子（只在 URL 带 #diag2 时生效，正常使用无副作用）----
-   把「推算仓位 / 今日行 / 下载条数 / 按钮是否存在」写进标题，
-   便于无截图环境或自动化核对改动是否生效。 */
-if (location.hash === '#diag2'){
-  setInterval(() => {
-    try{
-      const rp = currentRealPos();
-      const day = normDate(latestTradingDay());
-      const txt = rp == null ? '' : csvForDownload(day, rp);
-      document.title = 'DIAG rp=' + (rp == null ? 'null' : rp.toFixed(2)) +
-        ' day=' + day +
-        ' rows=' + (txt ? txt.trim().split('\n').length - 1 : 0) +
-        ' last=' + (txt ? txt.trim().split('\n').pop() : '') +
-        ' dl=' + (!!$('btnDownloadPos')) +
-        ' realposField=' + (!!$('inRealPos')) +
-        ' confirmed=' + (allocConfirmed ? 1 : 0);
-    }catch(e){ document.title = 'DIAG ERR ' + e.message; }
-  }, 700);
-}
 </script>
 </body>
 </html>
