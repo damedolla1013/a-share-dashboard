@@ -1899,9 +1899,9 @@ function renderAlloc(){
   const pct = a.sum > 0 ? [a.eq, a.ne, a.ot].map(v => v / a.sum * 100) : [0, 0, 0];
   const cap = ['权益仓位比例', '非权益仓位比例', '其他比例'];
   $('allocRow').innerHTML = pct.map((v, i) =>
-    '<td' + (i === 0 ? ' class="eq"' : '') + '><span class="v">' + fmt(v, 1) +
+    '<td' + (i === 0 ? ' class="eq"' : '') + '><span class="v">' + fmt(v, 2) +
     '%</span><span class="cap">' + cap[i] + '</span></td>').join('');
-  $('allocBadge').textContent = '权益 ' + fmt(pct[0], 1) + '%' + (allocConfirmed ? ' · 已确认' : ' · 草稿');
+  $('allocBadge').textContent = '权益 ' + fmt(pct[0], 2) + '%' + (allocConfirmed ? ' · 已确认' : ' · 草稿');
   $('allocStatus').innerHTML = a.sum > 0
     ? (allocConfirmed
         ? '<b>已确认</b>：权益仓位 <b>' + fmt(pct[0], 2) + '%</b> 已写入决策记录「实际」列并保存在本机' +
