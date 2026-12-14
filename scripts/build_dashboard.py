@@ -660,6 +660,8 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
     print(f"  今日研判：{dec['date']} 档位={dec['label']} "
           f"票数={dec['votes']}/3 目标={dec['target']}%")
     payload["today"] = dec
+    # 历史档位变化：只输出切换点，不输出逐日档位（体积小、前端直接画）
+    payload["tierHistory"] = compress_tier_history(P, dates, payload["pb"], daily)
 
     # 附加信息：样本量、分位参考线
     payload["meta"] = {
@@ -700,6 +702,29 @@ def build_tier_daily(P, dates: list[str], pb_vals: list[float]) -> list[int]:
         le = sum(1 for k in range(j0, i) if pb_vals[k] <= cur)
         out.append(_tier_of(le / (i - j0) * 100, P.RULES))
     return out
+
+
+def compress_tier_history(P, dates: list[str], pb_vals: list[float],
+                          daily: list[int]) -> list[dict]:
+    """把逐日档位压成切换点，并记录每段持续交易日数。
+
+    滚动分位在档界附近会来回抖动（PB 1.54 与 1.55 之间就会换档），所以每段
+    都带 days，前端据此区分「实质切换」与「边界抖动」。
+    """
+    segs: list[dict] = []
+    start = 0
+    for i in range(1, len(daily) + 1):
+        if i == len(daily) or daily[i] != daily[start]:
+            segs.append({
+                "date": dates[start],
+                "end": dates[i - 1],
+                "tier": daily[start],
+                "label": P.RULES[daily[start] - 1]["label"],
+                "pb": round(pb_vals[start], 4),
+                "days": i - start,
+            })
+            start = i
+    return segs
 
 
 # ---------------------------------------------------------------- 主流程
@@ -898,6 +923,43 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
 #tblWin tbody tr.cur td.num{font-weight:700}
 .seg-tbl td.num{font-size:15.5px;font-weight:700;letter-spacing:-.2px}
 .rule-tbl td.num{font-size:16.5px;letter-spacing:-.2px}
+
+/* ---------- 历史档位变化 ---------- */
+.seg-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.seg-tools button{font-family:var(--song);font-size:12.5px;font-weight:700;letter-spacing:.4px;
+  padding:4px 12px;border-radius:6px;cursor:pointer;border:1px solid var(--line);
+  background:var(--sink);color:var(--tx2);transition:.15s}
+.seg-tools button:hover{border-color:var(--peacock);color:var(--peacock-l)}
+.seg-tools button.on{background:rgba(45,212,191,.16);border-color:var(--peacock);color:var(--peacock-l)}
+.seg-count{font-size:12.5px;color:var(--tx3)}
+#segNow{font-size:13.5px;color:var(--tx2);margin-left:auto}
+#segNow b{color:var(--peacock-l);font-size:15px;letter-spacing:-.2px}
+.scroll{max-height:330px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;background:var(--sink)}
+.scroll::-webkit-scrollbar{width:8px}
+.scroll::-webkit-scrollbar-thumb{background:rgba(45,212,191,.35);border-radius:4px}
+.seg-tbl{font-size:14px}
+.seg-tbl th{position:sticky;top:0;background:#062f2b;z-index:1}
+.seg-tbl td{padding:7px 9px;font-size:13.5px}
+.seg-tbl tbody tr:hover{background:rgba(45,212,191,.07)}
+.seg-tbl tbody tr.cur{background:rgba(45,212,191,.15)}
+.seg-tbl .dur{color:var(--tx3);font-size:12.5px}
+.seg-tbl .long{font-weight:700;color:var(--peacock-l)}
+.chip-sm{display:inline-block;font-size:12px;font-weight:700;padding:1.5px 7px;
+  border-radius:3px;white-space:nowrap}
+.seg-dir{font-size:12px;font-weight:700;white-space:nowrap}
+.seg-dir.cheap{color:var(--ok)}
+.seg-dir.rich{color:var(--no)}
+.seg-dir.flat{color:var(--tx3);font-weight:600}
+.seg-dist{margin-top:14px}
+.seg-dist-bar{display:flex;height:9px;border-radius:5px;overflow:hidden;
+  background:rgba(0,0,0,.25);gap:1px}
+.seg-dist-bar span{display:block;height:100%}
+.seg-dist-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:9px;
+  font-size:12.5px;color:var(--tx2)}
+.seg-lg{display:inline-flex;align-items:center;gap:5px}
+.seg-lg i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.seg-lg b{color:var(--tx);font-weight:800}
+.seg-lg em{color:var(--tx3);font-style:normal;font-size:12px}
 
 /* ---------- 上证指数 ---------- */
 #sseCard .mini-t{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;cursor:pointer}
@@ -1140,6 +1202,33 @@ footer b{color:var(--tx2)}
   <div class="mini-t"><span>格雷厄姆指数（EY ÷ 10Y 国债）</span><span class="now" id="nowGraham">–</span></div>
   <svg class="chart" id="chartGraham" viewBox="0 0 900 300"></svg>
   <div class="hint" id="grahamHint">数值越高，股票相对债券越便宜。</div>
+</div>
+
+<!-- 历史档位变化 -->
+<div class="card" id="segCard">
+  <div class="card-h"><h2>历史档位变化</h2><span class="badge">按 5 年窗口逐日定档</span></div>
+  <div class="seg-tools">
+    <button id="segMajor" class="on">实质切换 ≥10 日</button>
+    <button id="segAll">全部片段</button>
+    <span class="seg-count" id="segCount">–</span>
+    <span id="segNow">–</span>
+  </div>
+  <div class="scroll">
+    <table class="seg-tbl">
+      <thead><tr>
+        <th>起始</th><th>结束</th><th>档位</th><th>较前一段</th>
+        <th class="num">持续</th><th class="num">起始 PB</th><th class="num">该档仓位</th>
+      </tr></thead>
+      <tbody id="tblSeg"></tbody>
+    </table>
+  </div>
+  <div class="seg-dist">
+    <div class="seg-dist-bar" id="segDistBar"></div>
+    <div class="seg-dist-legend" id="segDistLegend"></div>
+  </div>
+  <div class="hint">滚动分位在档界附近会来回抖动（PB 1.54 与 1.55 之间就会换档），
+    此表默认只显示持续 ≥10 个交易日的片段；点「全部片段」看完整序列。
+    「该档仓位」是五档规则里该档的权益仓位区间；「较前一段」按档位号比较（表内最新在上，前一段在它下面），只描述估值变便宜还是变贵，不含个人仓位。</div>
 </div>
 
 <!-- 五档规则 -->
@@ -1571,6 +1660,7 @@ function render(){
   }
 
   renderSse();            // 上证指数（走势 + 点位 + 年化表）
+  renderSegments();       // 历史档位变化（切换点 + 档位分布）
 
   // 提醒
   const notes = [];
@@ -1593,6 +1683,77 @@ function render(){
 
   drawChart(r);
 }
+
+/* ---------- 历史档位变化（切换点 + 分布） ---------- */
+let segFilter = 'major';        // 'major' 只看持续 ≥10 日的实质切换；'all' 全部
+
+function renderSegments(){
+  const all = D.tierHistory || [];
+  const tbl = $('tblSeg');
+  if (!tbl) return;
+  if (!all.length){
+    tbl.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--tx3);' +
+      'padding:18px">暂无数据</td></tr>';
+    return;
+  }
+  const rows = all.filter(s => segFilter === 'all' || s.days >= 10);
+  $('segCount').textContent = '显示 ' + rows.length + ' / ' + all.length + ' 段';
+  $('segAll').className = segFilter === 'all' ? 'on' : '';
+  $('segMajor').className = segFilter === 'major' ? 'on' : '';
+
+  const idx = new Map(all.map((s, i) => [s.date, i]));
+  const qd = queryDate;
+
+  // 最新在前
+  tbl.innerHTML = rows.slice().reverse().map(s => {
+    const i = idx.get(s.date);
+    const prev = i > 0 ? all[i - 1] : null;
+    let dir = '<span class="seg-dir flat">—</span>';
+    if (prev && s.tier < prev.tier) dir = '<span class="seg-dir cheap" title="档位号下降，估值更便宜">更低估</span>';
+    else if (prev && s.tier > prev.tier) dir = '<span class="seg-dir rich" title="档位号上升，估值更贵">更高估</span>';
+    const band = D.tierPos[String(s.tier)] || [];
+    const bandTxt = band.length ? fmt(band[0], 0) + '–' + fmt(band[1], 0) + '%' : '–';
+    const hit = qd && qd >= s.date && qd <= s.end;
+    return '<tr' + (hit ? ' class="cur"' : '') + '>' +
+      '<td class="mono">' + s.date + '</td>' +
+      '<td class="mono" style="color:var(--tx3)">' + s.end + '</td>' +
+      '<td><span class="chip-sm" style="background:' + TIER_BG[s.tier] +
+        ';color:' + TIER_FG_TBL[s.tier] + '">' + s.label + '</span></td>' +
+      '<td>' + dir + '</td>' +
+      '<td class="num dur' + (s.days >= 60 ? ' long' : '') + '">' + s.days + ' 日</td>' +
+      '<td class="num">' + s.pb.toFixed(4) + '</td>' +
+      '<td class="num" style="color:var(--tx3)">' + bandTxt + '</td></tr>';
+  }).join('');
+
+  // 当前段
+  const cur = all[all.length - 1];
+  $('segNow').innerHTML = '当前 <b>' + cur.label + '</b> · 自 ' + cur.date +
+    ' 起 <b>' + cur.days + '</b> 个交易日';
+
+  // 档位分布（按全部历史算，不受过滤影响）
+  const totalDays = all.reduce((a, s) => a + s.days, 0) || 1;
+  const byTier = {};
+  all.forEach(s => {
+    const d = byTier[s.tier] || (byTier[s.tier] = { days: 0, segs: 0 });
+    d.days += s.days; d.segs += 1;
+  });
+  const bars = [], legs = [];
+  [1, 2, 3, 4, 5].forEach(t => {
+    const d = byTier[t];
+    if (!d) return;
+    const pct = d.days / totalDays * 100;
+    bars.push('<span style="width:' + pct.toFixed(2) + '%;background:' + TIER_BG[t] +
+      '" title="' + D.rules[t - 1].label + ' ' + d.days + ' 日"></span>');
+    legs.push('<span class="seg-lg"><i style="background:' + TIER_BG[t] + '"></i>' +
+      D.rules[t - 1].label + ' <b>' + fmt(pct, 1) + '%</b>' +
+      '<em>' + d.days + ' 日 · ' + d.segs + ' 段</em></span>');
+  });
+  $('segDistBar').innerHTML = bars.join('');
+  $('segDistLegend').innerHTML = legs.join('');
+}
+
+$('segAll').addEventListener('click', () => { segFilter = 'all'; renderSegments(); });
+$('segMajor').addEventListener('click', () => { segFilter = 'major'; renderSegments(); });
 
 /* ---------- 图表 ---------- */
 function drawChart(r){
@@ -2120,6 +2281,7 @@ $('btnLatest').addEventListener('click', backToLatest);
 });
 
 render();
+
 </script>
 </body>
 </html>
