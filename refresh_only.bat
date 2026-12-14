@@ -120,5 +120,8 @@ if "%PYRC%"=="0" (
 rem ---- housekeeping: delete logs older than 30 days -------------------
 forfiles /p "%LOGDIR%" /m "refresh_*.log" /d -30 /c "cmd /c del @path" >nul 2>&1
 
+rem owner.txt keeps the lock dir non-empty, so rmdir alone would fail
+rem and leave a ghost dir behind after every normal run.
+del /q "%LOCK%\owner.txt" >nul 2>&1
 rmdir "%LOCK%" 2>nul
 endlocal & exit /b %PYRC%
