@@ -25,6 +25,21 @@
 
 计划任务哪天没跑（电脑睡眠、被锁挡住、依赖被重置），双击它就能补上，不用记命令。加参数 `启动.bat --no-pause` 则不等待按键。
 
+## 数据没更新会主动告诉你（通知 + 体检）
+
+历史上出过好几次「数据停在几天前、页面照常打开、没人发现」。2026-12-22 起加了两道主动防线：
+
+1. **失败即弹窗**：`refresh_job.py` 在抓取失败 / 数据落后 / 推送失败时，会在屏幕右下角弹一条 Windows 通知（`scripts/notify.py`，系统自带能力，无需装软件）。
+2. **每晚 21:00 体检**：计划任务 `AShareDashboardHealthCheck` 调 `check_only.bat` → `scripts/health_check.py`，只花几秒做三件事——
+   - 数据新鲜度：本地序列最新日 vs 最近完整交易日（腾讯日历，不依赖东财）；
+   - 今日心跳：交易日 19:00 后仍找不到当天的刷新日志，说明 18:00 的任务压根没跑（12-18 / 12-21 的「静默失踪」就是这种）；
+   - 兜底估算：连日历都拿不到时，按「数据日距今天几个工作日」估算（阈值 3 天，留节假日余量）。
+
+   结果写进 `logs/status.json`；任何一项亮红灯就弹通知，退出码 0 / 4 / 5。
+3. **页面红字横幅**：构建页面时就判定数据是否落后（`payload.stale`），落后则页面顶部出现红色横幅，本地与线上页面同样生效。
+
+手动体验：`python scripts\health_check.py`（体检）、`python scripts\notify.py`（弹一条测试通知）。
+
 ```bash
 pip install -r requirements.txt      # 换过 Python 环境后先跑一次
 
@@ -42,6 +57,7 @@ open_dashboard.bat                         # 只打开页面（不刷新数据�
 启动.bat                  一键：刷新数据 + 打印状态 + 起服务并打开浏览器（日常用这个）
 open_dashboard.bat        只刷新一次数据并打开页面（不推送、不打印状态）
 refresh_only.bat          计划任务调用：静默刷新 + 写日志（不打开浏览器）
+check_only.bat            每晚 21:00 体检：只读检查数据新鲜度 + 弹通知（不抓数）
 run_hidden.vbs            配合计划任务隐藏控制台窗口
 择时-评估体系(权益).html  页面（数据全部内嵌，双击即可打开）
 index.html              Pages 根路径的跳转页
@@ -55,6 +71,8 @@ scripts/
   lock_guard.py         每日作业的锁守卫（陈旧锁 3 小时自动接管）
   gh_api.py             git push 不通时的 GitHub API 推送兜底
   refresh_job.py        每日作业：抓数 + 抗封锁重试 + 重建 + 提交推送
+  health_check.py       每晚体检：数据新鲜度 + 今日心跳 + 兜底估算
+  notify.py             Windows 桌面弹窗通知（Toast，系统自带）
 data/
   hs300_pb_history.csv  沪深300 加权PB 日频序列
   all_a_below_history.csv 全A 破净率日频序列
@@ -108,8 +126,8 @@ git checkout <旧提交> -- scripts/build_dashboard.py
 ### 架构：本地抓数，服务器只部署
 
 ```
-本地电脑（Windows 计划任务，18:10）
-  └─ refresh_only.bat → refresh_job.py
+本地电脑（Windows 计划任务，每交易日 18:00）
+  ├─ refresh_only.bat → refresh_job.py
        ├─ 抓东财（失败自动重试，扛临时封锁）
        ├─ 重建 择时-评估体系(权益).html
        └─ git commit & push
@@ -172,7 +190,8 @@ git push -u origin master
 
 | 环节 | 在哪里跑 | 频率 |
 |---|---|---|
-| 抓数 + 重建 + 推送 | 本地 Windows 计划任务 | 每交易日 18:10 |
+| 抓数 + 重建 + 推送 | 本地 Windows 计划任务 | 每交易日 18:00 |
+| 数据体检 + 失败通知 | 本地 Windows 计划任务 | 每天 21:00 |
 | 部署 Pages | GitHub Actions（推送触发） | 每次推送后自动 |
 
 页面上的「数据至 X 日」永远反映**本地最后一次成功抓取**的日期——
@@ -204,7 +223,7 @@ git push -u origin master
 | **仓库公开 = 数据公开** | 免费 Pages 要求公开仓库。若数据不宜公开，改用 Cloudflare Pages（支持私有仓库）或自建服务器 |
 | **CI 不抓数** | 部署工作流只做部署，不访问东财——这正是为了避开海外 IP 被封。代价是：本地电脑不开机时，站点就不会更新 |
 | **本地与远程推送冲突** | 本地任务会 `git push`；推不上去（冲突、或 `github.com` 被链路掐断）时会自动改用 **GitHub API 推送兜底**，见下节。仍失败时日志会给出原因 |
-| **定时任务延迟** | Windows 计划任务在 18:10 触发；若电脑当时关机/睡眠，当天不会更新，**双击 `启动.bat` 补跑**（自动刷新 + 打印状态 + 打开页面） |
+| **定时任务延迟** | Windows 计划任务在 18:00 触发；若电脑当时关机/睡眠，当天不会更新，**双击 `启动.bat` 补跑**（自动刷新 + 打印状态 + 打开页面）。已开启「错过时间尽快补跑」与「电池供电也可运行」；21:00 体检任务还会在任务没跑成时弹窗提醒 |
 
 ### 推送通道：git 优先，API 兜底
 

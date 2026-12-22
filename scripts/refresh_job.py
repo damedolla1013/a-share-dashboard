@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -174,6 +175,31 @@ def data_lag() -> tuple[str | None, str | None]:
     return B._last_cached_date(), target
 
 
+def _weekday_lag(cached: str) -> int:
+    """(cached, 今天] 之间的工作日数——日历不可用时的兜底估算。"""
+    try:
+        start = date.fromisoformat(cached)
+    except (ValueError, TypeError):
+        return 0
+    n = 0
+    cur = start + timedelta(days=1)
+    today = date.today()
+    while cur <= today:
+        if cur.weekday() < 5:
+            n += 1
+        cur = cur + timedelta(days=1)
+    return n
+
+
+def _notify(title: str, msg: str) -> None:
+    """失败/落后时弹桌面通知。通知失败绝不阻断刷新流程本身。"""
+    try:
+        import notify
+        notify.toast(title, msg, log=log)
+    except Exception as exc:                           # noqa: BLE001
+        log(f"  [通知] 弹窗失败（{type(exc).__name__}: {str(exc)[:80]}）")
+
+
 def run_once() -> bool:
     """跑一轮刷新。返回 True 表示数据已更新到最新交易日。"""
     try:
@@ -225,6 +251,9 @@ def main() -> int:
 
     if not ok:
         log("[ERROR] 所有重试均失败，保留现有数据不变")
+        _notify("择时看板 · 抓取失败",
+                "连续多轮抓取都失败了（接口封锁或网络问题），数据未更新。"
+                "可稍后双击 启动.bat 重试。")
         return 2
 
     # 无论是否抓到新数据，都重建一次页面（页面数据整块内嵌，重算即最新）
@@ -238,24 +267,51 @@ def main() -> int:
     # 数据是否真的追上「最近完整交易日」：没追上不许报 OK。
     # 12-22：补数因缺 akshare 失败，脚本仍 exit 0 并打印 [OK]，启动脚本照常提示
     # 成功，页面却停在 12-17。沉默失败必须变响：落后就 exit 4，让启动脚本报 [!]。
+    # 12-22 晚：再加两层兜底——
+    #   a) 交易日历拿不到（东财+腾讯都不通）时改按工作日估算，不再静默放过；
+    #   b) 自检本身抛异常也按「落后」处理，宁可疑心不放过；
+    #   c) 判定落后/推送失败时弹桌面通知，不等用户自己打开页面才发现。
     behind = False
+    behind_msg = ""
     try:
         cached, target = data_lag()
-        if target and cached and cached < target:
+        if target and cached:
+            if cached < target:
+                behind = True
+                behind_msg = f"数据停留在 {cached}，落后目标交易日 {target}"
+                log(f"[警告] {behind_msg}；请看上面的 [警告]/[失败] 行")
+        elif cached:
+            lag = _weekday_lag(cached)
+            if lag >= 3:
+                behind = True
+                behind_msg = f"交易日历不可用，数据停留在 {cached}（约落后 {lag} 个工作日，估算）"
+                log(f"[警告] {behind_msg}")
+            else:
+                log(f"  [警告] 日历不可用，数据 {cached} 工作日估算落后 {lag} 天，暂判正常")
+        else:
             behind = True
-            log(f"[警告] 数据仍停留在 {cached}，落后目标交易日 {target}；"
-                f"请看上面的 [警告]/[失败] 行")
+            behind_msg = "本地数据序列读取失败，无法确认新鲜度"
+            log(f"[警告] {behind_msg}")
     except Exception as exc:                       # noqa: BLE001
-        log(f"  [警告] 新鲜度自检失败（{type(exc).__name__}: {str(exc)[:100]}）")
+        behind = True
+        behind_msg = f"新鲜度自检异常（{type(exc).__name__}），按落后处理"
+        log(f"  [警告] {behind_msg}：{str(exc)[:100]}")
 
     if args.no_push:
         log("--no-push：跳过提交推送")
+        if behind:
+            _notify("择时看板 · 数据没更新", behind_msg + "。请查看日志或双击 启动.bat。")
         return 4 if behind else 0
 
     ok2, msg = commit_and_push()
     log(f"  推送：{msg}")
     if not ok2:
+        _notify("择时看板 · 推送失败",
+                "数据已更新到本地，但没能同步到线上页面（GitHub 推送异常）。"
+                "明天会自动重试推送。")
         return 3
+    if behind:
+        _notify("择时看板 · 数据没更新", behind_msg + "。请查看日志或双击 启动.bat。")
     return 4 if behind else 0
 
 

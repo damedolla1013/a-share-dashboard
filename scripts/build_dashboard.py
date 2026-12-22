@@ -587,6 +587,43 @@ def _refresh(P, cal: list[str]) -> dict:
             "date": day if not intraday else today}
 
 
+def _weekday_lag_since(d: str) -> int:
+    """序列末日距今天过了几个工作日（日历不可用时的兜底估算）。"""
+    try:
+        start = datetime.strptime(d, "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return 0
+    today = now_cn().date()
+    n = 0
+    cur = start + timedelta(days=1)
+    while cur <= today:
+        if cur.weekday() < 5:
+            n += 1
+        cur = cur + timedelta(days=1)
+    return n
+
+
+def _stale_banner(P, last_date: str, cal: list[str]) -> dict | None:
+    """数据落后提示（写入 payload.stale）。落后返回 {message}，正常返回 None。
+
+    判定口径与 refresh_job 的一致：序列末日 vs 最近完整交易日；
+    日历拿不到时退回工作日估算（阈值 3 天，给节假日留余量）。
+    """
+    try:
+        if not cal:
+            cal = fetch_calendar(P)
+        target = last_complete_trading_day(cal)
+    except Exception:                                    # noqa: BLE001
+        target = None
+    if target and last_date < target:
+        return {"message": f"数据停留在 {last_date}，落后最新交易日 {target}"}
+    if not target:
+        lag = _weekday_lag_since(last_date)
+        if lag >= 3:
+            return {"message": f"数据停留在 {last_date}（约落后 {lag} 个工作日，日历不可用仅估算）"}
+    return None
+
+
 def build_payload(live: bool = False, auto: bool = False) -> dict:
     import pb_snapshot as P
 
@@ -704,6 +741,11 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         "pbN": len(payload["pb"]),
         "range": f"{dates[0]} ~ {dates[-1]}",
     }
+
+    # 数据新鲜度：构建时就判定是否落后，写进 payload 供页面顶部红字横幅。
+    # 为什么在构建时算而不是 JS 端算：浏览器里没有交易日历，
+    # 而这里能同时拿到「序列末日」和「最近完整交易日」。
+    payload["stale"] = _stale_banner(P, dates[-1], cal)
     return payload
 
 
@@ -1089,6 +1131,12 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
   border-top:1px dashed var(--line)}
 .note .i{color:var(--t3);font-weight:700;flex-shrink:0}
 
+/* 数据落后横幅：构建时判定（payload.stale），红字置顶 */
+.stale-banner{margin:12px 0 0;padding:11px 16px;border-radius:12px;
+  background:rgba(191,33,38,.20);border:1px solid rgba(255,143,143,.45);
+  color:#ffb0b0;font-size:13.5px;font-weight:600;line-height:1.7}
+.stale-banner b{color:#ffd9d9}
+
 footer{text-align:center;font-size:12.5px;color:var(--tx3);margin-top:26px;line-height:1.9}
 footer b{color:var(--tx2)}
 </style>
@@ -1100,6 +1148,8 @@ footer b{color:var(--tx2)}
   <h1>权益配置-三票分档制</h1>
   <div class="sub">数据至 <b id="asOf">–</b> · 生成于 <b id="gen">–</b> · 序列 <b id="nDays">–</b> 个交易日</div>
 </header>
+
+<div class="stale-banner" id="staleBanner" style="display:none"></div>
 
 <!-- 顶部三数 -->
 <div class="hero">
@@ -1565,6 +1615,14 @@ const TIER_BG_SOFT = {1:'#7fb3a6',2:'#82b391',3:'#c4ac6b',4:'#dca3a3',5:'#b4797f
 
 function render(){
   const r = decide();
+
+  // 数据落后横幅（构建时判定，见 payload.stale）
+  if (D.stale && D.stale.message) {
+    const sb = $('staleBanner');
+    sb.innerHTML = '⚠ <b>数据可能滞后</b>：' + D.stale.message +
+      '。今天的自动抓取可能失败，可双击 启动.bat 手动刷新。';
+    sb.style.display = 'block';
+  }
 
   // 头部
   $('asOf').textContent = r.lookback ? r.today : D.asOf;
