@@ -38,11 +38,22 @@ rem ---- locate python ------------------------------------------------
 set "PY="
 set "PYMODE="
 
+rem 0) project-owned interpreter under .pyenv (survives WorkBuddy upgrades)
+if exist "%~dp0.pyenv\python.exe" (
+  "%~dp0.pyenv\python.exe" -c "import sys" >nul 2>&1
+  if not errorlevel 1 (
+    set "PY=%~dp0.pyenv\python.exe"
+    set "PYMODE=abs"
+  )
+)
+
 rem 1) plain "python" from PATH (needs no third-party packages)
-python -c "import sys" >nul 2>&1
-if not errorlevel 1 (
-  set "PY=python"
-  set "PYMODE=plain"
+if not defined PY (
+  python -c "import sys" >nul 2>&1
+  if not errorlevel 1 (
+    set "PY=python"
+    set "PYMODE=plain"
+  )
 )
 
 rem 2) WorkBuddy bundled interpreters, newest first
@@ -71,7 +82,8 @@ if not defined PY (
   endlocal & exit /b 2
 )
 
-echo [%DATE% %TIME%] health check started  (python mode=%PYMODE%)>> "%LOG%"
+echo [%DATE% %TIME%] health check started>> "%LOG%"
+echo [INFO] python = %PY%  (mode=%PYMODE%)>> "%LOG%"
 echo ============================================================>> "%LOG%"
 
 rem ---- run the check -------------------------------------------------

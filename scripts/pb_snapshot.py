@@ -36,6 +36,7 @@ import csv
 import hashlib
 import json
 import random
+import re
 import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -238,8 +239,39 @@ def em_get(params: dict, batch: bool = False, retries: int = MAX_RETRIES) -> dic
 
 
 # ---------------------------------------------------------------- 抓取
-def fetch_treasury() -> dict:
-    """拉取最近一个交易日的国债收益率曲线（东财数据中心）。"""
+# 10 年期国债收益率的三级来源（12-22 加）：
+#   1) 东财数据中心（主源，与历史序列同口径）
+#   2) 新浪 globalbd 实时报价（非东财；东财被封时顶上，取当日值）
+#   3) 本地 ERP 序列里最近一天的 10Y（离线也能跑，只旧一天）
+# 用了 2)/3) 的日子会记在 _y10_fallback_days.json；等东财恢复，下一次抓数时
+# 自动用东财值把那几天的 y10 / ERP 改回来，保证整条序列始终是「同一把尺子」。
+_EM_TREASURY_ROWS: list[dict] = []          # 东财最近一次成功返回的近 10 日记录
+Y10_FALLBACK_JSON = DATA_DIR / "_y10_fallback_days.json"
+SINA_BOND_URL = "https://hq.sinajs.cn/list="
+SINA_BOND_CODES = {"y2": "globalbd_gcny2", "y5": "globalbd_gcny5",
+                   "y10": "globalbd_gcny10", "y30": "globalbd_gcny30"}
+
+
+def _row_to_tb(row: dict) -> dict | None:
+    """东财一行 → {date, y2, y5, y10, y30, spread_10_2}；无 10Y 返回 None。"""
+    y10 = row.get(F_10Y)
+    if y10 is None:
+        return None
+    y2, y5, y30 = row.get(F_2Y), row.get(F_5Y), row.get(F_30Y)
+    sp = row.get(F_SPREAD)
+    return {
+        "date": str(row.get("SOLAR_DATE", ""))[:10],
+        "y2": float(y2) if y2 is not None else None,
+        "y5": float(y5) if y5 is not None else None,
+        "y10": float(y10),
+        "y30": float(y30) if y30 is not None else None,
+        "spread_10_2": float(sp) if sp is not None else None,
+    }
+
+
+def _fetch_treasury_em() -> dict:
+    """拉取最近 10 个交易日的国债收益率（东财数据中心）。失败抛 RuntimeError。"""
+    global _EM_TREASURY_ROWS
     params = {
         "type": "RPTA_WEB_TREASURYYIELD",
         "sty": "ALL",
@@ -277,25 +309,158 @@ def fetch_treasury() -> dict:
             continue
 
         rows = ((payload or {}).get("result") or {}).get("data") or []
-        # 取最新一条四期限都齐全的记录（部分日期中美数据不全）
-        for row in rows:
-            y10 = row.get(F_10Y)
-            if y10 is None:
-                continue
-            y2, y5, y30 = row.get(F_2Y), row.get(F_5Y), row.get(F_30Y)
-            return {
-                "date": str(row.get("SOLAR_DATE", ""))[:10],
-                "y2": float(y2) if y2 is not None else None,
-                "y5": float(y5) if y5 is not None else None,
-                "y10": float(y10),
-                "y30": float(y30) if y30 is not None else None,
-                "spread_10_2": float(row.get(F_SPREAD)) if row.get(F_SPREAD) is not None else None,
-            }
+        parsed = [tb for tb in (_row_to_tb(r) for r in rows) if tb]
+        if parsed:
+            # 只取最新一条四期限都齐全的记录（部分日期中美数据不全）；
+            # 同时留下近 10 日记录，供 reconcile_y10_fallbacks 校正备用值。
+            _EM_TREASURY_ROWS = parsed
+            return parsed[0]
 
         last_err = "返回结果中无 10 年期收益率"
         time.sleep(backoff(attempt))
 
     raise RuntimeError(f"国债收益率拉取失败：{last_err}")
+
+
+def _fetch_treasury_sina() -> dict:
+    """新浪国债实时报价（非东财）。只接受「当天」的报价，过期的一律不用。"""
+    today = today_cn()
+    sess = requests.Session()
+    sess.trust_env = False
+    resp = sess.get(SINA_BOND_URL + ",".join(SINA_BOND_CODES.values()),
+                    headers={"Referer": "https://finance.sina.com.cn/", "User-Agent": UA},
+                    timeout=10)
+    resp.encoding = "gbk"
+    vals: dict[str, float] = {}
+    quote_date = None
+    for line in resp.text.splitlines():
+        m = re.match(r'var hq_str_(\w+)="([^"]*)";?', line.strip())
+        if not m:
+            continue
+        p = m.group(2).split(",")
+        if len(p) < 13:
+            continue
+        try:
+            v = float(p[1])
+        except ValueError:
+            continue
+        # 第 13 个字段是报价日期；例如 30Y 的新浪报价停更于 2025 年，必须剔除
+        if p[12] != today:
+            continue
+        vals[m.group(1)] = v
+        quote_date = p[12]
+    if SINA_BOND_CODES["y10"] not in vals:
+        raise RuntimeError("新浪 10Y 报价缺失或不是当日")
+    return {
+        "date": quote_date,
+        "y2": vals.get(SINA_BOND_CODES["y2"]),
+        "y5": vals.get(SINA_BOND_CODES["y5"]),
+        "y10": vals[SINA_BOND_CODES["y10"]],
+        "y30": vals.get(SINA_BOND_CODES["y30"]),
+        "spread_10_2": None,
+        "src": "sina",
+    }
+
+
+def _fetch_treasury_carry() -> dict:
+    """最后兜底：沿用本地 ERP 序列里最近一天的 10Y（同口径，只旧一天）。"""
+    last_d = last_v = None
+    path = DATA_DIR / "hs300_erp_history.csv"
+    if not path.exists():
+        raise RuntimeError("本地 ERP 序列不存在")
+    with path.open("r", encoding="utf-8-sig") as fh:
+        for r in csv.DictReader(fh):
+            d = (r.get("date") or "").strip()
+            v = (r.get("y10") or "").strip()
+            if not d or not v or (last_d is not None and d < last_d):
+                continue
+            try:
+                last_d, last_v = d, float(v)
+            except ValueError:
+                continue
+    if last_v is None:
+        raise RuntimeError("本地序列里没有 10Y 记录")
+    return {"date": last_d, "y2": None, "y5": None, "y10": last_v,
+            "y30": None, "spread_10_2": None, "src": "carry-forward"}
+
+
+def fetch_treasury() -> dict:
+    """最近一个交易日的国债收益率：东财 → 新浪 → 本地沿用。返回 dict 含 src。"""
+    try:
+        tb = _fetch_treasury_em()
+        tb["src"] = "eastmoney"
+        return tb
+    except RuntimeError as exc:
+        print(f"  [降级] 东财国债接口失败（{str(exc)[:80]}），启用备用源 …", flush=True)
+    for name, fn in (("新浪", _fetch_treasury_sina), ("本地序列", _fetch_treasury_carry)):
+        try:
+            tb = fn()
+            print(f"  [国债] 10Y = {tb['y10']:.4f}%（{name}备用，{tb['date']}）", flush=True)
+            return tb
+        except Exception as exc:                       # noqa: BLE001
+            print(f"  [国债] {name}备用不可用（{type(exc).__name__}: {str(exc)[:60]}）", flush=True)
+    raise RuntimeError("国债收益率：东财 / 新浪 / 本地序列均不可用")
+
+
+def mark_y10_fallback(day: str, src: str) -> None:
+    """记下「某天的 10Y 用了备用源」，等东财恢复后校正。"""
+    try:
+        data = {}
+        if Y10_FALLBACK_JSON.exists():
+            data = json.loads(Y10_FALLBACK_JSON.read_text(encoding="utf-8") or "{}")
+        data[day] = src
+        Y10_FALLBACK_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+
+
+def reconcile_y10_fallbacks() -> int:
+    """东财恢复后，用东财值改回此前用备用源顶替的 y10 / ERP 行。返回校正天数。"""
+    if not _EM_TREASURY_ROWS or not Y10_FALLBACK_JSON.exists():
+        return 0
+    try:
+        pending = json.loads(Y10_FALLBACK_JSON.read_text(encoding="utf-8") or "{}")
+    except (OSError, ValueError):
+        return 0
+    em = {r["date"]: r["y10"] for r in _EM_TREASURY_ROWS}
+    todo = [d for d in pending if d in em]
+    if not todo:
+        return 0
+    path = DATA_DIR / "hs300_erp_history.csv"
+    rows = list(csv.DictReader(path.open("r", encoding="utf-8-sig")))
+    fields = ["date", "ey", "y10", "erp", "n", "pe"]
+    n = 0
+    changed = False
+    for r in rows:
+        d = (r.get("date") or "").strip()
+        if d not in todo:
+            continue
+        try:
+            ey, old = float(r["ey"]), float(r["y10"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        new = em[d]
+        if abs(new - old) < 1e-9:
+            # 备用值与东财值一致（或已校正过）：不动这一行，避免四舍五入漂移
+            continue
+        r["y10"] = f"{new:.4f}"
+        r["erp"] = f"{ey - new:.4f}"
+        n += 1
+        changed = True
+        print(f"  [国债校正] {d}：10Y {old:.4f} → {new:.4f}（东财恢复，改回主源口径）", flush=True)
+    if changed:
+        with path.open("w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.DictWriter(fh, fieldnames=fields)
+            w.writeheader()
+            for r in rows:
+                w.writerow({k: r.get(k, "") for k in fields})
+    for d in todo:
+        pending.pop(d, None)
+    try:
+        Y10_FALLBACK_JSON.write_text(json.dumps(pending, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    return n
 
 
 A_CODES_CACHE = DATA_DIR / "a_codes.txt"
@@ -701,12 +866,35 @@ def fetch_kline(code: str, beg: str) -> dict[str, float]:
     return out
 
 
+# ---- 东财财务接口熔断 ----
+# 东财 datacenter 被封时，每只股票都要空等到超时再重试，300 只 × 16 线程
+# 会把一次刷新拖长几十分钟（12-22 首次补数卡了 30 分钟）。连续 5 次请求失败
+# 即判定「接口不可用」，本次运行剩余股票直接跳过，由上层走备用口径。
+_FIN_FAILS = 0
+_FIN_DEAD = False
+
+
+def fin_reset() -> None:
+    """解除熔断（每轮新的批量抓取开始前调用）。"""
+    global _FIN_FAILS, _FIN_DEAD
+    _FIN_FAILS = 0
+    _FIN_DEAD = False
+
+
+def fin_dead() -> bool:
+    return _FIN_DEAD
+
+
 def fetch_fin(code: str) -> list[tuple[str, float, float | None]]:
     """财务历史，返回 [(报告期末, BPS, EPS累计), ...] 升序。
 
     BPS 与 EPS 在同一次请求里取回，不增加请求数；
     EPSJB 是该报告期的「基本每股收益（年初至今累计）」，需自行合成 TTM。
+    东财连续失败触发熔断后直接返回空列表。
     """
+    global _FIN_FAILS, _FIN_DEAD
+    if _FIN_DEAD:
+        return []
     suffix = "SH" if code.startswith(("6", "9")) else "SZ"
     payload = _get_json(BPS_URL, {
         "reportName": "RPT_F10_FINANCE_MAINFINADATA",
@@ -717,6 +905,14 @@ def fetch_fin(code: str) -> list[tuple[str, float, float | None]]:
         "sortColumns": "REPORT_DATE", "sortTypes": "-1",
         "source": "HSF10", "client": "PC",
     }, "https://emweb.securities.eastmoney.com/")
+    if payload is None:
+        _FIN_FAILS += 1
+        if _FIN_FAILS >= 5 and not _FIN_DEAD:
+            _FIN_DEAD = True
+            print("  [熔断] 东财财务接口连续 5 次失败，本次不再重试，"
+                  "改用备用口径（腾讯 PE / 当前值推算）", flush=True)
+        return []
+    _FIN_FAILS = 0
     rows = ((payload or {}).get("result") or {}).get("data") or []
     out = []
     for r in rows:
@@ -863,7 +1059,8 @@ def _bps_on(dates: list[str], vals: list[float], day: str) -> float | None:
     return vals[i] if i >= 0 else None
 
 
-def build_history(stocks: list[StockPB], years: int, verbose: bool = True) -> list[dict]:
+def build_history(stocks: list[StockPB], years: int, verbose: bool = True,
+                  allow_proxy: bool = False) -> list[dict]:
     """用「当前股本 × 不复权价格 ÷ 当期每股净资产」重建沪深300 加权PB 日序列。
 
     加权PB_t = Σ(股本_i × 收盘价_i,t) / Σ(股本_i × BPS_i,t)
@@ -871,7 +1068,12 @@ def build_history(stocks: list[StockPB], years: int, verbose: bool = True) -> li
     说明：股本统一取当前股本，分子分母同比例放大/缩小，比值不受影响；
     因此即使个股期间发生转增/增发，只要当期的价格与 BPS 同为"当时口径"，
     该股贡献的 PB_i,t 仍是正确的。
+
+    allow_proxy=True 时（仅用于补 90 天内的近期缺口），东财财务接口不可用
+    则用「当前价 ÷ 当前PB」反推每股净资产。财报一个季度才更新一次，缺口离
+    今天不远时这样推算精度足够；长时间重建仍必须用真实财报，不开启此开关。
     """
+    fin_reset()
     beg = (now_cn().date() - timedelta(days=365 * years + 10)).strftime("%Y%m%d")
     calendar = fetch_trading_calendar(beg)
     if not calendar:
@@ -882,12 +1084,17 @@ def build_history(stocks: list[StockPB], years: int, verbose: bool = True) -> li
     # 每只股票：当前股本 + 价格序列 + BPS 序列
     series: list[dict] = []
     total = len(stocks)
+    n_proxy = 0
     for idx, s in enumerate(stocks, 1):
         if not s.price or not s.mcap or not s.pb or s.pb <= 0:
             continue
         shares = s.mcap / s.price
         px = fetch_kline(s.code, beg)
         bps = fetch_bps(s.code)
+        if not bps and allow_proxy and s.price and s.pb and s.pb > 0:
+            # 备用口径：BPS = 当前价 ÷ 当前PB（等价于把当前 PB 按价格缩放到缺口日）
+            bps = [("1900-01-01", s.price / s.pb)]
+            n_proxy += 1
         if not px or not bps:
             continue
         series.append({
@@ -927,6 +1134,9 @@ def build_history(stocks: list[StockPB], years: int, verbose: bool = True) -> li
             "sum_equity": sum_eq,
         })
 
+    if n_proxy:
+        print(f"       [备用口径] {n_proxy} 只股票的每股净资产由「当前价 ÷ 当前PB」推算"
+              f"（东财财务接口不可用，仅适用于近期缺口）", flush=True)
     if verbose:
         print(f"       合成完成，有效日序列 {len(rows)} 条")
     return rows
@@ -949,9 +1159,15 @@ ERP_CSV = DATA_DIR / "hs300_erp_history.csv"
 def build_extra_history(all_stocks: list[StockPB], hs_codes: set[str],
                         years: int = 10, interval: float = 0.25,
                         verbose: bool = True, below_min: int = 2000,
-                        erp_min: int = 150, workers: int = 16) -> tuple[list[dict], list[dict]]:
-    """一次遍历全 A 股，同时产出破净率序列与 ERP 序列。"""
+                        erp_min: int = 150, workers: int = 16,
+                        allow_proxy: bool = False) -> tuple[list[dict], list[dict]]:
+    """一次遍历全 A 股，同时产出破净率序列与 ERP 序列。
+
+    allow_proxy=True（仅补 90 天内近期缺口）时，东财财务接口不可用则用
+    「当前价 ÷ 当前PB / 当前PE」推算每股净资产与 TTM 每股收益，见 build_history。
+    """
     global REQUEST_INTERVAL
+    fin_reset()
     old_interval = REQUEST_INTERVAL
     REQUEST_INTERVAL = interval
     try:
@@ -977,6 +1193,7 @@ def build_extra_history(all_stocks: list[StockPB], hs_codes: set[str],
 
         total = len(all_stocks)
         done = 0
+        n_proxy = [0]
 
         def scan_one(stk: StockPB):
             """单只股票：取日线与财务，返回该股的逐日贡献（不修改共享状态）。"""
@@ -984,6 +1201,14 @@ def build_extra_history(all_stocks: list[StockPB], hs_codes: set[str],
             if not px:
                 return None
             fin = fetch_fin(stk.code)
+            proxy_used = False
+            if not fin and allow_proxy and stk.price and stk.price > 0:
+                # 备用口径：BPS = 价/PB，EPS_TTM = 价/PE（腾讯快照里的 PE 即 TTM）
+                bps = stk.price / stk.pb if stk.pb and stk.pb > 0 else None
+                eps = stk.price / stk.pe if stk.pe and stk.pe > 0 else None
+                if bps or eps:
+                    fin = [("1900-01-01", bps, eps)]
+                    proxy_used = True
             if not fin:
                 return None
             bdates = [d for d, b, _ in fin if b is not None and b > 0]
@@ -998,7 +1223,13 @@ def build_extra_history(all_stocks: list[StockPB], hs_codes: set[str],
                 contrib[day] = 1 if close / b < 1 else 0
             erp_c = None
             if stk.code in hs_codes and stk.price and stk.mcap and stk.price > 0:
-                ttm = _ttm_series(fin)
+                # 推算口径下 EPS 是单值（TTM），直接用；正常口径由累计 EPS 合成 TTM
+                if proxy_used:
+                    eps_now = next((e for _, _, e in fin if e is not None), None)
+                    ttm = [("1900-01-01", eps_now)] if eps_now else []
+                    n_proxy[0] += 1
+                else:
+                    ttm = _ttm_series(fin)
                 if ttm:
                     td = [d for d, _ in ttm]
                     tv = [v for _, v in ttm]
@@ -1036,6 +1267,9 @@ def build_extra_history(all_stocks: list[StockPB], hs_codes: set[str],
                             erp_mc[day] += pair[0]
                             erp_np[day] += pair[1]
                             erp_cnt[day] += 1
+        if n_proxy[0]:
+            print(f"    [备用口径] 沪深300 中 {n_proxy[0]} 只的每股净资产/TTM收益由"
+                  f"腾讯当前 PB/PE 推算（东财财务接口不可用，仅适用于近期缺口）", flush=True)
     finally:
         REQUEST_INTERVAL = old_interval
 
@@ -1066,6 +1300,7 @@ def compute_erp_ttm(stocks: list[StockPB], workers: int = 16) -> dict:
     global REQUEST_INTERVAL
     old = REQUEST_INTERVAL
     REQUEST_INTERVAL = 0.02
+    fin_reset()
     try:
         def one(stk: StockPB):
             if not (stk.price and stk.mcap and stk.price > 0):
@@ -1090,6 +1325,7 @@ def compute_erp_ttm(stocks: list[StockPB], workers: int = 16) -> dict:
                     np_ += r[1]
                     n += 1
         if not np_ or mc <= 0:
+            print("  [降级] 东财财务接口不可用，当日盈利收益率改用腾讯 PE(TTM) 口径", flush=True)
             return {}
         return {"ey": np_ / mc * 100, "pe": mc / np_, "n": n}
     finally:

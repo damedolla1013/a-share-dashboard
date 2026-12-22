@@ -56,7 +56,16 @@ echo    Step 1/3 : start local server and open the dashboard
 echo  ===============================================================
 echo.
 
+rem 0) project-owned interpreter under .pyenv: lives inside the project
+rem    folder, so a WorkBuddy upgrade can no longer wipe its packages.
 set "PY="
+if not exist "%~dp0.pyenv\python.exe" goto :try_plain
+"%~dp0.pyenv\python.exe" -c "import sys" >nul 2>&1
+if errorlevel 1 goto :try_plain
+set "PY=%~dp0.pyenv\python.exe"
+goto :have_py
+
+:try_plain
 python -c "import sys" >nul 2>&1
 if errorlevel 1 goto :scan_py
 set "PY=python"

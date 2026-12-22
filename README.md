@@ -40,8 +40,33 @@
 
 手动体验：`python scripts\health_check.py`（体检）、`python scripts\notify.py`（弹一条测试通知）。
 
+## 项目专属 Python（防止环境被重置）
+
+这台电脑上原本只有一套 Python，而且归 WorkBuddy 所有——WorkBuddy 每次升级都会换掉它，`requests` / `akshare` 等工具包随之消失（12-08、12-22 两次事故的根源）。
+
+现在项目目录里有一套**独立的 Python**（`.pyenv\`，约 250MB，不入库），所有启动脚本都**优先使用它**：
+
+| 脚本 | 找 Python 的顺序 |
+|---|---|
+| `refresh_only.bat` / `check_only.bat` / `启动.bat` | ① `.pyenv\python.exe`（验证关键包可导入）→ ② PATH 里的 python → ③ WorkBuddy 自带 → ④ py 启动器 |
+
+- **自愈**：每天 18:00 的刷新作业启动时会检查 `.pyenv`；若缺失或缺包，自动在后台重建（日志见 `logs\setup_env.log`），本次刷新用备用 Python 跑完，**下次自动切回专属环境**。
+- **手动重建**：`python scripts\setup_env.py`（健康时 1 秒退出）；`--check` 只体检。
+- **安全约束**：绝不在 `.pyenv` 自己运行时替换它（会拒绝）；旧的被占用时也只放弃、不强删。
+
+## 数据源与备用方案
+
+| 环节 | 主源 | 备用（自动切换） |
+|---|---|---|
+| 沪深300 行情 / PB / PE | 腾讯 qt.gtimg | 东财 clist |
+| 成分股名单 | 中证官网（akshare） | 本地缓存 `data/hs300_codes.txt`（7 天，过期缺包时沿用旧缓存） |
+| 全A 破净率 | 腾讯批量自算 | 乐咕乐咕 |
+| K 线 / 交易日历 / 上证指数 | 东财 push2his | 腾讯 ifzq（东财被封时自动选用） |
+| **10 年期国债收益率** | 东财数据中心 | ① 新浪实时报价（当日）② 本地 ERP 序列最近一天的值；用了备用源的日子登记在 `data/_y10_fallback_days.json`，**东财恢复后自动校正回主源口径** |
+| 每股净资产 / 每股收益（财报） | 东财 datacenter | 当日：腾讯 PE(TTM) 反推盈利收益率；**连续 5 次失败自动熔断**，不再逐只空等。补数：缺口在 90 天内时用「当前价 ÷ 当前 PB/PE」推算，更早的缺口宁可明天再补 |
+
 ```bash
-pip install -r requirements.txt      # 换过 Python 环境后先跑一次
+python scripts/setup_env.py            # 首次使用 / 环境出问题时：搭建或修复专属 Python（.pyenv）
 
 # 下面是它内部做的事，手动执行等价：
 python scripts/build_dashboard.py --auto   # 数据已最新时约 1 秒
@@ -73,6 +98,7 @@ scripts/
   refresh_job.py        每日作业：抓数 + 抗封锁重试 + 重建 + 提交推送
   health_check.py       每晚体检：数据新鲜度 + 今日心跳 + 兜底估算
   notify.py             Windows 桌面弹窗通知（Toast，系统自带）
+  setup_env.py          项目专属 Python 的搭建 / 自愈（.pyenv，不入库）
 data/
   hs300_pb_history.csv  沪深300 加权PB 日频序列
   all_a_below_history.csv 全A 破净率日频序列

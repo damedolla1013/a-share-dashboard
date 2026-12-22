@@ -3,6 +3,13 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+# 项目专属 Python 环境（由 scripts/setup_env.py 生成，体积大，不入库）
+.pyenv/
+.pyenv.tmp/
+.pyenv.old.*/
+
+# 10Y 国债备用源登记（东财恢复后自动清空，仅本机用）
+data/_y10_fallback_days.json
 
 # 运行日志（每次刷新的输出，体积大且噪音多；CI 里会作为 artifact 保留 14 天）
 logs/

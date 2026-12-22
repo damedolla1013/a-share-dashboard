@@ -45,12 +45,27 @@ rem ---- locate python -------------------------------------------------
 set "PY="
 set "PYMODE="
 
+rem 0) project-owned interpreter under .pyenv -- lives inside the project
+rem    folder, so a WorkBuddy upgrade (which replaces its bundled Python
+rem    and wipes installed packages) can no longer break the nightly run.
+rem    The assert makes sure the packages come from .pyenv itself, not
+rem    from some other Python found through the Windows registry.
+if exist "%~dp0.pyenv\python.exe" (
+  "%~dp0.pyenv\python.exe" -c "import sys, os, requests, akshare, pandas, tzdata; assert '.pyenv' in os.path.realpath(sys.prefix).lower()" >nul 2>&1
+  if not errorlevel 1 (
+    set "PY=%~dp0.pyenv\python.exe"
+    set "PYMODE=abs"
+  )
+)
+
 rem 1) "python" from PATH, but only if it truly imports requests
 rem    (the Microsoft Store stub in WindowsApps returns no output)
-python -c "import requests" >nul 2>&1
-if not errorlevel 1 (
-  set "PY=python"
-  set "PYMODE=plain"
+if not defined PY (
+  python -c "import requests" >nul 2>&1
+  if not errorlevel 1 (
+    set "PY=python"
+    set "PYMODE=plain"
+  )
 )
 
 rem 2) scan the WorkBuddy bundled interpreters, newest version first

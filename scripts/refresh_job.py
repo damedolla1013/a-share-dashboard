@@ -200,6 +200,45 @@ def _notify(title: str, msg: str) -> None:
         log(f"  [通知] 弹窗失败（{type(exc).__name__}: {str(exc)[:80]}）")
 
 
+def env_selfheal() -> bool:
+    """项目专属 Python（.pyenv）缺失或缺包时，后台重建一份，下次运行自动切换。
+
+    为什么在刷新作业里做：18:00 的计划任务是唯一「每天一定会跑」的入口，
+    由它发现环境坏了并顺手修好，用户不必等到某天发现数据没更新再来处理。
+    只在 .pyenv 不健康时才触发；重建在独立后台进程里进行，不拖慢本次刷新。
+    """
+    local = ROOT / ".pyenv" / "python.exe"
+    try:
+        # 本次刷新若正运行在 .pyenv 里，就不能在它运行时替换它（setup_env 也会拒绝）
+        me = os.path.normcase(os.path.realpath(sys.executable))
+        if os.path.normcase(str(local)) in me:
+            return False
+        if local.is_file():
+            # 必须确认工具包来自 .pyenv 自己（光杆 exe 会经注册表退回别的库，造成假健康）
+            r = subprocess.run(
+                [str(local), "-c",
+                 "import sys, os, requests, akshare, pandas, tzdata; "
+                 "assert os.path.normcase(sys.argv[1]) in "
+                 "os.path.normcase(os.path.realpath(sys.prefix))",
+                 str(local)],
+                capture_output=True, timeout=90)
+            if r.returncode == 0:
+                return False
+        log("  [环境] 项目专属 Python 缺失或缺包，正在后台重建（logs\\setup_env.log）…")
+        logdir = ROOT / "logs"
+        logdir.mkdir(exist_ok=True)
+        flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED | NEW_PROCESS_GROUP
+        with open(logdir / "setup_env.log", "ab") as out:
+            subprocess.Popen(
+                [sys.executable, str(ROOT / "scripts" / "setup_env.py")],
+                cwd=str(ROOT), stdout=out, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+        return True
+    except Exception as exc:                           # noqa: BLE001
+        log(f"  [环境] 自愈检查跳过（{type(exc).__name__}: {str(exc)[:80]}）")
+        return False
+
+
 def run_once() -> bool:
     """跑一轮刷新。返回 True 表示数据已更新到最新交易日。"""
     try:
@@ -236,6 +275,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="每日刷新作业（抓数 + 重建 + 推送）")
     ap.add_argument("--no-push", action="store_true", help="不提交推送")
     args = ap.parse_args()
+
+    # 环境自愈：专属 Python 坏了就后台重建（本次用现有解释器跑完，下次自动切换）
+    env_selfheal()
 
     ok = False
     for rnd in range(1, MAX_ROUNDS + 1):

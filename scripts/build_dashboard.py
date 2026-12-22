@@ -459,14 +459,24 @@ def backfill_gaps(P, missing: list[str]) -> int:
 
     # --- PB / ERP：用沪深300成分股 + K线 + 财报重建（只依赖 push2his，已探测通）---
     # 不再调 P.fetch(FS_ALL_A) —— 全A clist 是被封接口，且破净率已由乐咕提供。
-    rows = P.build_history(hs_stocks, years, verbose=False)
+    # 东财财务接口被封时：缺口全在近 90 天内才允许用「当前 PB/PE 推算」顶上
+    # （财报一季度才更新，近期精度足够）；更早的缺口宁可不补、明天再试。
+    today_d = now_cn().date()
+    allow_proxy = all(
+        (today_d - datetime.strptime(m, "%Y-%m-%d").date()).days <= 90
+        for m in missing)
+    rows = P.build_history(hs_stocks, years, verbose=False, allow_proxy=allow_proxy)
     pb_map = {r["date"]: r for r in rows}
     erp_map = {}
     try:
-        _, er = P.build_extra_history(hs_stocks, hs_codes, years=years, verbose=False)
+        _, er = P.build_extra_history(hs_stocks, hs_codes, years=years, verbose=False,
+                                      allow_proxy=allow_proxy)
         erp_map = {r["date"]: r for r in er}
     except Exception as ee:
         print(f"  [补数] ERP 重建失败（{type(ee).__name__}: {str(ee)[:100]}）", flush=True)
+    if P.fin_dead() and not allow_proxy:
+        print("  [补数] 东财财务接口不可用且缺口超过 90 天，无法用推算口径，"
+              "本次不补，明日自动重试", flush=True)
 
     n_done = 0
     for day in missing:
@@ -511,6 +521,11 @@ def _refresh(P, cal: list[str]) -> dict:
             print(f"  [降级] 腾讯取数失败（{type(te).__name__}: {str(te)[:100]}），改走东财 clist …", flush=True)
             hs_stocks = P.fetch(P.FS_HS300, "沪深300")
         tb = P.fetch_treasury()
+        # 东财恢复时，顺手把此前用新浪/本地沿用顶替的 10Y 改回东财口径
+        try:
+            P.reconcile_y10_fallbacks()
+        except Exception as rexc:                       # noqa: BLE001
+            print(f"  [国债校正] 跳过（{type(rexc).__name__}: {str(rexc)[:60]}）", flush=True)
         hs_c = P.compute(hs_stocks, "沪深300")
         # 破净率：优先腾讯批量自算（全A 实时快照，当天即可得，不受乐咕「次日更新」限制）；
         # 腾讯失败时才降级乐咕（乐咕须已更新到目标交易日，否则抛错拒绝写旧数据）。
@@ -574,6 +589,10 @@ def _refresh(P, cal: list[str]) -> dict:
              "n": (ttm.get("n", 0) if ttm else 0),
              "pe": round(ttm["pe"], 4) if ttm else round(hs_c["integral_pe"], 4)},
         )
+        if tb.get("src") not in (None, "eastmoney"):
+            # 记下来，等东财恢复后由 reconcile_y10_fallbacks 校正回主源口径
+            P.mark_y10_fallback(day, tb["src"])
+            print(f"  [国债] {day} 的 10Y 来自备用源「{tb['src']}」，已登记待校正", flush=True)
         print(f"  已写入序列：{day}  PB={hs_c['weighted_pb']:.4f}  "
               f"破净率={all_c['below_pct']:.2f}%  ERP={ey - tb['y10']:.2f}%")
 
