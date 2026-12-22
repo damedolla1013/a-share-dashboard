@@ -132,6 +132,21 @@ def load_sse_close(target_last: str | None = None) -> dict[str, float]:
         except Exception as exc:                     # noqa: BLE001
             print(f"  [上证] 抓取失败（{type(exc).__name__}: {str(exc)[:80]}）", flush=True)
 
+    # 只收「已收盘」的交易日。腾讯日线在盘中也带当天那根未完成 K 线；
+    # 若把它写进 CSV，明天 max(cached) 已等于今天，增量判断 (max < target_last)
+    # 就不再触发重抓，盘中价会被永久当成收盘价（12-22 14:42 就这么写进了 3602.75）。
+    if fresh:
+        if target_last:
+            cutoff = target_last
+        elif now_cn().time() >= MARKET_CLOSE:
+            cutoff = today_cn()
+        else:
+            cutoff = (now_cn().date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        dropped = [d for d in fresh if d > cutoff]
+        if dropped:
+            fresh = {d: v for d, v in fresh.items() if d <= cutoff}
+            print(f"  [上证] 丢弃未收盘交易日 {dropped}", flush=True)
+
     if fresh:
         cached.update(fresh)
         DATA.mkdir(parents=True, exist_ok=True)
@@ -362,14 +377,35 @@ def compute_decision(P, dates: list[str], pb: list[float], below: list[float],
     }
 
 
+def _calendar_for_gaps(P=None, lookback_days: int = 420) -> list[str]:
+    """补数用交易日历：先用 akshare 全历史，缺包/失败退回腾讯K线日历。
+
+    为什么要退路：环境重置会把 akshare 清掉（12-08、12-22 两次）。补数一旦只能
+    依赖 akshare，漏掉一天后就永远补不回来，页面卡在旧日期还报 [OK]。
+    腾讯日历（fetch_trading_calendar）只依赖 requests，回看 420 天足够覆盖尾部空洞；
+    更早的历史空洞在首次全量校准时已不存在。
+    """
+    try:
+        import akshare as ak
+        cal = [str(x) for x in ak.calendar_trade_date_hist_sina()["trade_date"].tolist()]
+        return [d for d in cal if d <= today_cn()]
+    except Exception as exc:                       # noqa: BLE001
+        print(f"  [补数] akshare 交易日历不可用（{type(exc).__name__}: {str(exc)[:60]}），改走腾讯K线日历", flush=True)
+    if P is None:
+        import pb_snapshot as P
+    beg = (now_cn().date() - timedelta(days=lookback_days)).strftime("%Y%m%d")
+    cal = P.fetch_trading_calendar(beg)
+    return [d for d in cal if d <= today_cn()]
+
+
 def detect_gaps(P=None) -> list[str]:
     """检测三条序列相对交易日历的空洞（返回需补的交易日列表）。
 
-    交易日来源：新浪日历（非东财，封锁期间也能用）；18:00 前的当天
-    视为盘中、不计入缺失（与 last_complete_trading_day 同口径）。
+    交易日来源：akshare 新浪日历优先，缺包时退回腾讯K线日历（非东财，
+    封锁期间也能用）；18:00 前的当天视为盘中、不计入缺失
+    （与 last_complete_trading_day 同口径）。
     """
-    import akshare as ak
-    cal = [str(x) for x in ak.calendar_trade_date_hist_sina()["trade_date"].tolist()]
+    cal = _calendar_for_gaps(P)
     today = today_cn()
     if today in cal and now_cn().time() < MARKET_CLOSE:
         cal = [d for d in cal if d < today]

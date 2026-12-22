@@ -125,6 +125,7 @@ call "%~dp0refresh_only.bat"
 set "RC=%ERRORLEVEL%"
 
 if "%RC%"=="0" goto :refresh_ok
+if "%RC%"=="4" echo    [!] code 4 = refreshed, but data is STILL BEHIND; see WARN lines below.
 echo.
 echo    [!] refresh exited with code %RC%
 echo        likely: interrupted / network blocked / push failed.

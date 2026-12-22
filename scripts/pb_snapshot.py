@@ -302,25 +302,42 @@ A_CODES_CACHE = DATA_DIR / "a_codes.txt"
 
 
 def _load_a_codes() -> list[str]:
-    """全A 股票代码列表。缓存 7 天；来源 akshare stock_info_a_code_name（非东财）。"""
+    """全A 股票代码列表。缓存 7 天；来源 akshare stock_info_a_code_name（非东财）。
+
+    缓存过期且 akshare 不可用（环境重置会清包）时，沿用过期缓存并在日志说明：
+    代码表变动很慢，拿 5 天前的表算破净率比整条链路直接崩掉好得多。
+    """
+    cached: list[str] = []
+    fresh = False
     try:
-        if A_CODES_CACHE.exists() and (time.time() - A_CODES_CACHE.stat().st_mtime) < 7 * 86400:
-            codes = [x.strip() for x in A_CODES_CACHE.read_text(encoding="utf-8").splitlines() if x.strip()]
-            if len(codes) > 4000:
-                return codes
+        if A_CODES_CACHE.exists():
+            fresh = (time.time() - A_CODES_CACHE.stat().st_mtime) < 7 * 86400
+            cached = [x.strip() for x in A_CODES_CACHE.read_text(encoding="utf-8").splitlines() if x.strip()]
     except OSError:
-        pass
-    import contextlib
-    import io
-    import akshare as ak
-    with contextlib.redirect_stderr(io.StringIO()):   # 屏蔽 tqdm 进度条
-        d = ak.stock_info_a_code_name()
-    codes = sorted({str(x).zfill(6) for x in d["code"].tolist()})
+        cached = []
+    if fresh and len(cached) > 4000:
+        return cached
     try:
-        A_CODES_CACHE.write_text("\n".join(codes), encoding="utf-8")
-    except OSError:
-        pass
-    return codes
+        import contextlib
+        import io
+        import akshare as ak
+        with contextlib.redirect_stderr(io.StringIO()):   # 屏蔽 tqdm 进度条
+            d = ak.stock_info_a_code_name()
+        codes = sorted({str(x).zfill(6) for x in d["code"].tolist()})
+        if len(codes) > 4000:
+            try:
+                A_CODES_CACHE.write_text("\n".join(codes), encoding="utf-8")
+            except OSError:
+                pass
+            return codes
+    except Exception as exc:                      # noqa: BLE001
+        if len(cached) > 4000:
+            print(f"  [全A代码] akshare 不可用（{type(exc).__name__}），沿用缓存 {len(cached)} 只", flush=True)
+            return cached
+    if len(cached) > 4000:
+        print(f"  [全A代码] akshare 返回异常，沿用缓存 {len(cached)} 只", flush=True)
+        return cached
+    raise RuntimeError(f"全A 代码列表获取失败（缓存 {len(cached)} 只）")
 
 
 def fetch_below_tencent() -> dict:
@@ -496,16 +513,54 @@ def fetch(fs: str, label: str) -> list[StockPB]:
     return sorted(rows.values(), key=lambda s: s.code)
 
 
+HS300_CODES_CACHE = DATA_DIR / "hs300_codes.txt"
+
+
+def _load_hs300_codes() -> list[str]:
+    """沪深300 成分股代码。缓存 7 天；akshare 不可用时沿用旧缓存。
+
+    原实现每次都调 ak.index_stock_cons_csindex —— 环境重置清掉 akshare 后
+    腾讯主源直接整体不可用（12-22 被迫降级到东财 clist）。成分股半年才调一次，
+    用几天前的缓存毫无风险。
+    """
+    cached: list[str] = []
+    fresh = False
+    try:
+        if HS300_CODES_CACHE.exists():
+            fresh = (time.time() - HS300_CODES_CACHE.stat().st_mtime) < 7 * 86400
+            cached = [x.strip() for x in HS300_CODES_CACHE.read_text(encoding="utf-8").splitlines() if x.strip()]
+    except OSError:
+        cached = []
+    if fresh and len(cached) >= 250:
+        return cached
+    try:
+        import akshare as ak
+        cons = ak.index_stock_cons_csindex(symbol=CSINDEX_CONS)
+        codes = sorted(set(cons["成分券代码"].astype(str).str.zfill(6)))
+        if len(codes) >= 250:
+            try:
+                HS300_CODES_CACHE.write_text("\n".join(codes), encoding="utf-8")
+            except OSError:
+                pass
+            return codes
+    except Exception as exc:                      # noqa: BLE001
+        if len(cached) >= 250:
+            print(f"  [沪深300] 成分股接口不可用（{type(exc).__name__}），沿用缓存 {len(cached)} 只", flush=True)
+            return cached
+    if len(cached) >= 250:
+        print(f"  [沪深300] 成分股接口异常，沿用缓存 {len(cached)} 只", flush=True)
+        return cached
+    raise RuntimeError(f"中证成分股获取失败（缓存 {len(cached)} 只）")
+
+
 def fetch_hs300_tencent() -> list[StockPB]:
     """从腾讯财经取沪深300 成分股快照（主源，替代被封的东财 clist）。
 
-    成分股来自中证官网（非东财， stabler）；行情走 qt.gtimg.cn，
-    3 批 × 100 只约 0.05s，实测与东财 f23 口径 PB 一致（差 <0.3%）。
+    成分股来自中证官网（非东财， stabler；带本地缓存，见 _load_hs300_codes）；
+    行情走 qt.gtimg.cn，3 批 × 100 只约 0.05s，实测与东财 f23 口径 PB 一致（差 <0.3%）。
     失败时抛异常，由调用方降级到东财 fetch(FS_HS300)。
     """
-    import akshare as ak
-    cons = ak.index_stock_cons_csindex(symbol=CSINDEX_CONS)
-    codes = sorted(set(cons["成分券代码"].astype(str).str.zfill(6)))
+    codes = _load_hs300_codes()
     if len(codes) < 250:
         raise RuntimeError(f"中证成分股仅 {len(codes)} 只，异常")
 

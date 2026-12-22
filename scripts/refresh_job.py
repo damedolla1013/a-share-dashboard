@@ -167,6 +167,13 @@ def commit_and_push() -> tuple[bool, str]:
     return True, "已提交并推送到 GitHub，Pages 将自动重新部署"
 
 
+def data_lag() -> tuple[str | None, str | None]:
+    """返回 (本地序列最新日期, 应到的最新完整交易日)，用于判断数据是否落后。"""
+    import pb_snapshot as P
+    target = B.last_complete_trading_day(B.fetch_calendar(P))
+    return B._last_cached_date(), target
+
+
 def run_once() -> bool:
     """跑一轮刷新。返回 True 表示数据已更新到最新交易日。"""
     try:
@@ -228,13 +235,28 @@ def main() -> int:
     except Exception as exc:                       # noqa: BLE001
         log(f"[警告] 页面重建失败：{exc}")
 
+    # 数据是否真的追上「最近完整交易日」：没追上不许报 OK。
+    # 12-22：补数因缺 akshare 失败，脚本仍 exit 0 并打印 [OK]，启动脚本照常提示
+    # 成功，页面却停在 12-17。沉默失败必须变响：落后就 exit 4，让启动脚本报 [!]。
+    behind = False
+    try:
+        cached, target = data_lag()
+        if target and cached and cached < target:
+            behind = True
+            log(f"[警告] 数据仍停留在 {cached}，落后目标交易日 {target}；"
+                f"请看上面的 [警告]/[失败] 行")
+    except Exception as exc:                       # noqa: BLE001
+        log(f"  [警告] 新鲜度自检失败（{type(exc).__name__}: {str(exc)[:100]}）")
+
     if args.no_push:
         log("--no-push：跳过提交推送")
-        return 0
+        return 4 if behind else 0
 
     ok2, msg = commit_and_push()
     log(f"  推送：{msg}")
-    return 0 if ok2 else 3
+    if not ok2:
+        return 3
+    return 4 if behind else 0
 
 
 if __name__ == "__main__":

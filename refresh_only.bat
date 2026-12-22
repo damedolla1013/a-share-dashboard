@@ -20,6 +20,8 @@ rem        * rebuilds the page and records a decision entry,
 rem        * commits and pushes to GitHub so Pages redeploys.
 rem    - Writes a timestamped log under .\logs\ and keeps 30 days.
 rem  Exit code: 0 = success, 2 = no python, 3 = push failed,
+rem            4 = refreshed but data STILL behind the latest
+rem                complete trading day (see [WARN] lines in log),
 rem            other = script failed.
 rem
 rem  IMPORTANT: keep this file pure ASCII and never put a for /f command
