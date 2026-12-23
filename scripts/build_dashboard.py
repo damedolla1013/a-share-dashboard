@@ -761,6 +761,20 @@ def build_payload(live: bool = False, auto: bool = False) -> dict:
         "range": f"{dates[0]} ~ {dates[-1]}",
     }
 
+    # 浏览器端实时取数所需的代码清单。
+    # 为什么嵌进页面而不是让前端另取：全A 代码表来自 akshare（本地缓存），
+    # 浏览器拿不到；不内嵌的话「破净率」这项就没法实时算。
+    # 格式用逗号拼接的紧凑字符串（比 JSON 数组省 11KB）。
+    try:
+        hs_codes = [x.strip() for x in (DATA / "hs300_codes.txt").read_text(encoding="utf-8").splitlines() if x.strip()]
+        a_codes = [x.strip() for x in (DATA / "a_codes.txt").read_text(encoding="utf-8").splitlines() if x.strip()]
+        if len(hs_codes) >= 250 and len(a_codes) > 4000:
+            payload["codes"] = {"hs300": ",".join(hs_codes), "allA": ",".join(a_codes)}
+        else:
+            print(f"  [提示] 代码清单异常（hs300={len(hs_codes)} allA={len(a_codes)}），实时层将不启用")
+    except OSError as ce:
+        print(f"  [提示] 代码清单读取失败（{ce}），实时层将不启用")
+
     # 数据新鲜度：构建时就判定是否落后，写进 payload 供页面顶部红字横幅。
     # 为什么在构建时算而不是 JS 端算：浏览器里没有交易日历，
     # 而这里能同时拿到「序列末日」和「最近完整交易日」。
@@ -833,8 +847,36 @@ def write_dashboard(payload: dict, out: str | Path | None = None) -> Path:
     """
     target = Path(out) if out else (ROOT / "择时-评估体系(权益).html")
     html = TEMPLATE.replace("__DATA__", json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    # 把浏览器端实时取数层内联进去（不引外部文件，双击 HTML 也能用）
+    live_js = (ROOT / "scripts" / "live.js").read_text(encoding="utf-8")
+    html = html.replace("__LIVE_JS__", live_js)
     target.write_text(html, encoding="utf-8")
+    _write_cloud_json(payload)
     return target
+
+
+def _write_cloud_json(payload: dict) -> Path:
+    """输出云端兜底用的 data.json（L2 层）。
+
+    页面在实时取数失败时会拉这个文件，取不到当天数据才回落到内嵌的静态值。
+    内容刻意做得很小：只要当天三项读数 + 上证指数 + 生成时间。
+    """
+    latest = payload.get("latest") or {}
+    sse = payload.get("sse") or {}
+    out = {
+        "date": latest.get("date") or payload.get("asOf"),
+        "generated": payload.get("generated"),
+        "pb": latest.get("pb"),
+        "below": latest.get("below"),
+        "erp": latest.get("erp"),
+        "ey": latest.get("ey"),
+        "y10": latest.get("y10"),
+        "src": latest.get("src"),
+        "sse": {"last": sse.get("last"), "chg": sse.get("chg")} if sse.get("last") else None,
+    }
+    path = ROOT / "data.json"
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return path
 
 
 def main() -> None:
@@ -1156,6 +1198,14 @@ tr.cur td{color:#0c1a17 !important;font-weight:700;border-bottom-color:rgba(0,0,
   color:#ffb0b0;font-size:13.5px;font-weight:600;line-height:1.7}
 .stale-banner b{color:#ffd9d9}
 
+/* 数据来源层级指示条 */
+.src-line{margin:9px 0 0;padding:7px 14px;border-radius:10px;font-size:12.5px;
+  line-height:1.6;border:1px solid transparent}
+.src-line.live{background:rgba(23,195,162,.10);border-color:rgba(23,195,162,.35);color:#7fe3d0}
+.src-line.stale{background:rgba(242,194,49,.10);border-color:rgba(242,194,49,.35);color:#f2d98a}
+.src-line b{font-weight:700}
+.src-line.loading{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.15);color:var(--tx3)}
+
 footer{text-align:center;font-size:12.5px;color:var(--tx3);margin-top:26px;line-height:1.9}
 footer b{color:var(--tx2)}
 </style>
@@ -1165,10 +1215,13 @@ footer b{color:var(--tx2)}
 
 <header>
   <h1>权益配置-三票分档制</h1>
-  <div class="sub">数据至 <b id="asOf">–</b> · 生成于 <b id="gen">–</b> · 序列 <b id="nDays">–</b> 个交易日</div>
+  <div class="sub">数据至 <b id="asOf">–</b> · 生成于 <b id="gen">–</b> · 序列 <b id="nDays">–</b> 个交易日
+    · <a href="#" id="btnReload" style="color:var(--t1);text-decoration:none">↻ 重新取数</a></div>
 </header>
 
 <div class="stale-banner" id="staleBanner" style="display:none"></div>
+
+<div class="src-line" id="srcLine">数据来源：检测中 …</div>
 
 <!-- 顶部三数 -->
 <div class="hero">
@@ -1365,6 +1418,14 @@ footer b{color:var(--tx2)}
 </div>
 
 <script>
+/* =====================================================================
+ * 实时取数层（L1）——内联自 scripts/live.js
+ * 作用：页面一打开就直接向数据源要「当天」数据，不依赖任何本机定时任务。
+ * ===================================================================== */
+__LIVE_JS__
+</script>
+
+<script>
 const D = __DATA__;
 
 /* ---------- 工具 ---------- */
@@ -1388,7 +1449,28 @@ function lastTradingDayOfMonth(dstr){
 /* ---------- 日期查询 ---------- */
 let queryDate = null;      // null = 使用最新记录
 
-function activeDate(){ return queryDate || D.latest.date; }
+/* ---------- 读数来源（三级取数） ----------
+ * L1 实时：浏览器直接向腾讯/东财要当天数据（页面打开即取，最新）
+ * L2 云端：GitHub Actions 每日产出 data.json，静态页内的兜底副本
+ * L3 静态：构建时内嵌的序列末值（永远可用的底座）
+ * liveNow 保存 L1/L2 取到的读数；未取到时用 D.latest。
+ */
+const SRC = { level: 'L3', label: '静态内嵌', at: null, note: '' };
+let liveNow = null;        // {date, pb, below, erp, ey, y10}
+let liveSse = null;
+
+function activeDate(){ return queryDate || (liveNow ? liveNow.date : D.latest.date); }
+
+/** 当前用于计算的三项读数 */
+function currentReadings(){
+  if (queryDate){
+    const r = readingAt(queryDate);
+    if (r) return r;
+  }
+  if (liveNow) return liveNow;
+  return { date: D.latest.date, pb: D.latest.pb, below: D.latest.below, erp: D.latest.erp };
+}
+
 
 function idxOfDate(ds){ return D.dates.indexOf(ds); }
 
@@ -1509,14 +1591,16 @@ function doQuery(){
 
 function backToLatest(){
   queryDate = null;
-  $('inPb').value = D.latest.pb;
-  $('inBelow').value = D.latest.below;
-  $('inErp').value = D.latest.erp;
+  const cur = currentReadings();
+  $('inPb').value = cur.pb;
+  $('inBelow').value = cur.below;
+  $('inErp').value = cur.erp;
   $('modeBadge').textContent = '最新';
   $('modeBadge').style.background = '';
   $('modeBadge').style.color = '';
   $('modeBadge').style.borderColor = '';
-  setMsg('<span class="ok">✓ 已回到最新</span>　当前为最新记录（' + D.latest.src +
+  setMsg('<span class="ok">✓ 已回到最新</span>　当前为最新记录（' +
+         (liveNow ? SRC.label + ' ' + liveNow.date : D.latest.src) +
          '），序列截至 ' + D.dates[D.dates.length - 1]);
   render();
 }
@@ -1574,9 +1658,10 @@ function positionFromVotes(tier, n){
 
 /* ---------- 决策（只看行情，不含个人仓位） ---------- */
 function decide(){
-  const pb = parseFloat($('inPb').value);
-  const below = parseFloat($('inBelow').value);
-  const erp = parseFloat($('inErp').value);
+  const cur = currentReadings();
+  const pb = queryDate ? parseFloat($('inPb').value) : cur.pb;
+  const below = queryDate ? parseFloat($('inBelow').value) : cur.below;
+  const erp = queryDate ? parseFloat($('inErp').value) : cur.erp;
   const cap = 75;                          // 上限 = 规则表最高档（深度低估 75%）
   const today = activeDate();              // 查询日或最新日
   const capEff = cap;
@@ -1644,12 +1729,27 @@ function render(){
   }
 
   // 头部
-  $('asOf').textContent = r.lookback ? r.today : D.asOf;
+  $('asOf').textContent = r.lookback ? r.today : (liveNow ? liveNow.date : D.asOf);
   $('gen').textContent = D.generated;
   $('nDays').textContent = D.dates.length;
   $('srcBadge').textContent = r.lookback
     ? '回看 ' + r.today + ' · 序列读数'
-    : D.latest.src;
+    : (liveNow ? SRC.label + ' · ' + liveNow.date : D.latest.src);
+
+  // 数据来源层级指示（页面顶部）
+  const sb2 = $('srcLine');
+  if (sb2){
+    if (liveNow){
+      sb2.innerHTML = '数据来源：<b>' + SRC.label + '</b>' +
+        (SRC.at ? '（' + SRC.at + '）' : '') +
+        (SRC.note ? ' · ' + SRC.note : '');
+      sb2.className = 'src-line live';
+    } else {
+      sb2.innerHTML = '数据来源：<b>静态内嵌</b>（构建于 ' + D.generated + '）' +
+        '　实时取数未成功，下方数值为最后一次构建时的读数';
+      sb2.className = 'src-line stale';
+    }
+  }
 
   // 主结果
   const lbl = D.rules[r.main.eff - 1].label;
@@ -2095,10 +2195,31 @@ function onMiniLeave(ev){
 const SSE_LINE = '#4a8fe0', SSE_GRID = '#2f6bb0';
 let sseLock = null;                 // 点击锁定的序列索引；null = 跟随最新
 
-function sseVals(){ return (D.sse && D.sse.values) || []; }
+function sseVals(){
+  const v = (D.sse && D.sse.values) || [];
+  // 实时层取到的上证点位若比序列末日更新，就作为「序列外的一点」挂在末尾，
+  // 这样走势图与头部读数都能反映当天，而不是停在构建那天。
+  if (liveSse && liveSse.last && (!v.length || liveSse.last !== v[v.length - 1])){
+    return v.concat([liveSse.last]);
+  }
+  return v;
+}
+/** 上证序列第 i 点对应的日期（末点可能是实时点，日期取实时层给的） */
+function sseDateAt(i){
+  const v = sseVals();
+  if (i === v.length - 1 && liveSse && liveSse.last === v[i]){
+    return (liveNow && liveNow.date) || D.dates[D.dates.length - 1];
+  }
+  return D.dates[i] || '';
+}
 function sseChgAt(i){
   const v = sseVals();
   if (i <= 0 || !v[i - 1]) return null;
+  // 实时点用腾讯直接给的涨跌幅（更准，含盘中变动）
+  if (liveSse && liveSse.chg !== null && liveSse.chg !== undefined && i === v.length - 1
+      && v.length && liveSse.last === v[v.length - 1]){
+    return liveSse.chg;
+  }
   return v[i] / v[i - 1] - 1;
 }
 function chgTxt(r){ return r == null ? '—' : (r >= 0 ? '+' : '') + (r * 100).toFixed(2) + '%'; }
@@ -2145,8 +2266,9 @@ function drawSse(){
   [0, Math.floor(vals.length / 2), vals.length - 1].forEach((i, k) => {
     const anchor = k === 0 ? 'start' : (k === 2 ? 'end' : 'middle');
     const xx = k === 0 ? PL : (k === 2 ? W - PR : x(i));
+    const dl = sseDateAt(i);
     s += '<text x="' + xx + '" y="' + (H - 8) + '" text-anchor="' + anchor + '" font-size="13" ' +
-         'fill="#8cb8ad" font-family="' + FF + '">' + D.dates[i].slice(0, 4) + '</text>';
+         'fill="#8cb8ad" font-family="' + FF + '">' + dl.slice(0, 4) + '</text>';
   });
 
   // 悬停层
@@ -2204,7 +2326,7 @@ function sseHover(ev){
   vline.setAttribute('x1', cx); vline.setAttribute('x2', cx);
   dot.setAttribute('cx', cx); dot.setAttribute('cy', cy);
 
-  const label = D.dates[i] + '　' + vals[i].toFixed(2) + '　' + chgTxt(sseChgAt(i));
+  const label = sseDateAt(i) + '　' + vals[i].toFixed(2) + '　' + chgTxt(sseChgAt(i));
   tip.textContent = label;
   let tw = 0;
   for (const ch of label) tw += /[\u4e00-\u9fa5\uff00-\uffef]/.test(ch) ? 15.5 : 9;
@@ -2229,7 +2351,7 @@ function renderSseHead(i){
   const c = $('sseChg');
   c.textContent = chgTxt(r);
   c.style.color = chgColor(r);
-  $('sseDate').textContent = D.dates[idx] + (idx === vals.length - 1 ? ' · 最新' : ' · 已锁定');
+  $('sseDate').textContent = sseDateAt(idx) + (idx === vals.length - 1 ? ' · 最新' : ' · 已锁定');
 }
 
 function renderSseTable(){
@@ -2363,6 +2485,88 @@ function onMainLeave(ev){
   if (g) g.style.display = 'none';
 }
 
+/* =====================================================================
+ * 实时取数（L1）：页面打开即向数据源要当天的数据
+ *
+ * 这是「打开就是最新」的保证：
+ *   - 不依赖本机 Windows 计划任务、不依赖电源状态、不依赖 Python 环境
+ *   - 页面打开 → 约 1 秒内拿到当天 PB / 破净率 / ERP / 上证指数
+ *   - 取不到时自动降级 L2（云端 data.json）→ L3（静态内嵌），并在页面标明来源
+ * ===================================================================== */
+async function refreshLive(){
+  const sl = $('srcLine');
+  if (!D.codes || !D.codes.hs300 || !D.codes.allA){
+    SRC.level = 'L3';
+    SRC.label = '静态内嵌';
+    SRC.note = '本页未包含代码清单，实时层未启用';
+    render();
+    return;
+  }
+  sl.className = 'src-line loading';
+  sl.innerHTML = '数据来源：正在向数据源实时取数（约 1 秒）…';
+  try {
+    const r = await LIVE.fetchAll({
+      hs300Codes: D.codes.hs300.split(','),
+      aCodes: D.codes.allA.split(',')
+    });
+    if (!r || r.pb === undefined || r.erp === undefined) throw new Error('返回不完整');
+    liveNow = { date: r.date, pb: r.pb, below: r.below, erp: r.erp, ey: r.ey, y10: r.y10 };
+    liveSse = r.sse;
+    SRC.level = 'L1';
+    SRC.label = '实时直取';
+    SRC.at = new Date().toLocaleString('zh-CN', { hour12: false });
+    SRC.note = r.src;
+    // 同步到输入框（页面允许手改读数，实时值也要能被看到）
+    $('inPb').value = r.pb.toFixed(4);
+    $('inBelow').value = r.below.toFixed(2);
+    $('inErp').value = r.erp.toFixed(2);
+    render();
+  } catch (err) {
+    // 实时层失败 → 降级到云端缓存（L2）→ 再降级到静态内嵌（L3）。
+    // 失败原因写进控制台，方便排查；页面上通过来源条告知用户降级到了哪一层。
+    if (window.console) console.warn('[live] 实时取数失败：', err && err.message);
+    await refreshFromCloud();
+  }
+}
+
+/* L2：云端缓存（GitHub Actions 每日产出 data.json） */
+async function refreshFromCloud(){
+  const sl = $('srcLine');
+  const bases = ['', './'];
+  for (const base of bases){
+    try {
+      const url = base + 'data.json?t=' + Date.now();
+      const resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok) continue;
+      const j = await resp.json();
+      if (!j || !j.date || j.pb === undefined) continue;
+      if (j.date <= (D.latest.date || '')) {
+        // 云端副本不比静态新，不采用（静态是云端生成的，本地可能更新）
+        SRC.level = 'L3';
+        SRC.label = '静态内嵌';
+        SRC.note = '云端副本 ' + j.date + ' 不比本地新';
+        render();
+        return;
+      }
+      liveNow = { date: j.date, pb: j.pb, below: j.below, erp: j.erp, ey: j.ey, y10: j.y10 };
+      if (j.sse) liveSse = j.sse;
+      SRC.level = 'L2';
+      SRC.label = '云端缓存';
+      SRC.at = j.generated || j.date;
+      SRC.note = 'GitHub Actions 每日产出';
+      $('inPb').value = j.pb.toFixed(4);
+      $('inBelow').value = j.below.toFixed(2);
+      $('inErp').value = j.erp.toFixed(2);
+      render();
+      return;
+    } catch (e) { /* 继续下一个 base */ }
+  }
+  SRC.level = 'L3';
+  SRC.label = '静态内嵌';
+  SRC.note = '实时与云端均不可用，当前为构建时的读数';
+  render();
+}
+
 ['inPb','inBelow','inErp'].forEach(id => {
   $(id).addEventListener('input', render);
 });
@@ -2394,6 +2598,15 @@ $('btnLatest').addEventListener('click', backToLatest);
 });
 
 render();
+
+// 打开即取当天数据（约 1 秒，不阻塞页面渲染）
+setTimeout(refreshLive, 60);
+
+// 手动重新取数
+$('btnReload').addEventListener('click', e => {
+  e.preventDefault();
+  refreshLive();
+});
 
 </script>
 </body>

@@ -1,0 +1,110 @@
+name: Daily Cloud Refresh
+
+# 云端每日抓数 —— 与本机完全无关的更新通道（L2 层）。
+#
+# 为什么需要它：
+#   旧方案的数据生成依赖「用户自己的电脑」在 18:00 跑脚本，
+#   电脑关机/没插电/休眠/网络被封/Python 被升级，任何一条断了当天就没数据，
+#   而此前没有任何机制会替它补上（12-04/12-08/12-18/12-21/12-22/12-23 共 6 次）。
+#
+# 本 workflow 把抓数搬到 GitHub runner：
+#   - 不受本机电源、休眠、系统更新影响
+#   - runner 环境固定，不会像本机那样被清掉 Python 依赖
+#   - 产出 data.json（云端兜底）与重建后的 HTML
+#
+# 页面端有三层取数（L1 浏览器实时 / L2 本文件产出的 data.json / L3 静态内嵌），
+# 本 workflow 负责的是 L2 与静态页的每日更新。
+
+on:
+  schedule:
+    # 18:35 与 22:35（北京时间）各跑一次。
+    # 18:00 后 A 股收盘数据才最终结算，所以第一趟放在 18:35；
+    # 第二趟是补跑，覆盖 18:35 那次因接口限流失败的场合。
+    - cron: '35 10 * * 1-5'    # 18:35 北京时间（UTC+8）
+    - cron: '35 14 * * 1-5'    # 22:35 北京时间
+  workflow_dispatch:              # 也可以手动触发
+
+permissions:
+  contents: write                 # 需要把结果提交回仓库
+  pages: write
+  id-token: write
+
+concurrency:
+  group: daily-cloud-refresh
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Fetch and rebuild
+        id: build
+        run: |
+          set +e
+          timeout 1500 python scripts/build_dashboard.py --auto 2>&1 | tail -80
+          echo "BUILD_EXIT=${PIPESTATUS[0]}"
+          python - <<'PY'
+          import json, pathlib, re
+          p = pathlib.Path("择时-评估体系(权益).html")
+          if not p.exists():
+              print("::error::build produced no html"); raise SystemExit(1)
+          h = p.read_text(encoding="utf-8")
+          m = re.search(r"const D = (\{.*?\});", h, re.S)
+          d = json.loads(m.group(1))
+          print("asOf =", d.get("asOf"), "| latest =", d.get("latest"))
+          dj = pathlib.Path("data.json")
+          print("data.json =", dj.read_text(encoding="utf-8") if dj.exists() else "MISSING")
+          PY
+
+      - name: Commit and push
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "no changes to commit"
+          else
+            git commit -m "chore(data): 云端每日刷新 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git push
+          fi
+
+      # 直接把构建产物发布到 Pages，不必等下一次 push 触发的 deploy.yml
+      - name: Prepare site directory
+        run: |
+          mkdir -p site/data
+          cp index.html dashboard.html "择时-评估体系(权益).html" site/
+          cp data.json site/ 2>/dev/null || echo "no data.json (will be created by build)"
+          cp -r data/. site/data/
+          ls -la site/
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './site'
+
+      - name: Deploy to Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
