@@ -66,7 +66,7 @@ jobs:
       - name: Try full build (auto mode)
         run: |
           set +e
-          timeout 900 python scripts/build_dashboard.py --auto 2>&1 | tail -60
+          timeout 1500 python scripts/build_dashboard.py --live 2>&1 | tail -70
           echo "BUILD_EXIT=${PIPESTATUS[0]}"
           ls -la "择时-评估体系(权益).html" 2>/dev/null || echo "NO OUTPUT FILE"
 
