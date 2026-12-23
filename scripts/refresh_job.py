@@ -246,8 +246,16 @@ def run_once() -> bool:
         # 先检测并回补历史空洞（有洞补、无洞跳过）；失败不阻断当日常规抓取。
         try:
             gaps = B.detect_gaps(P)
-            if gaps:
-                B.backfill_gaps(P, gaps)
+            # 「当天」不算空洞：收盘后由实时快照直接写入（口径与平时一致，只发少量
+            # 快照请求）。此前把当天也拿去回溯重建，等于每天白跑一遍 300 只股票的
+            # 历史复算（数分钟、无输出），东财 K 线中途被封时更会卡死（12-23 事故）。
+            # 只有「过去遗漏的交易日」才需要回溯补数；若当天实时抓取失败没写成，
+            # 明天它会变成历史空洞被自动补回。
+            hist_gaps = [d for d in gaps if d < B.today_cn()]
+            if hist_gaps:
+                B.backfill_gaps(P, hist_gaps)
+            elif gaps:
+                log(f"  空洞检测：仅缺当日 {gaps[0]}，由实时快照写入（无需历史回溯）")
             else:
                 log("  空洞检测：三条序列完整，无需补数")
         except Exception as ge:

@@ -771,13 +771,18 @@ def _secid(code: str) -> str:
     return ("1." if code.startswith(("6", "9")) else "0.") + code
 
 
-def _get_json(url: str, params: dict, referer: str, batch: bool = False) -> dict | None:
-    """通用 GET（带节流 + 限流重试），返回 JSON dict，失败返回 None。"""
-    for attempt in range(MAX_RETRIES):
+def _get_json(url: str, params: dict, referer: str, batch: bool = False,
+              attempts: int | None = None, timeout: int = 25) -> dict | None:
+    """通用 GET（带节流 + 限流重试），返回 JSON dict，失败返回 None。
+
+    attempts/timeout 可按接口覆盖：K 线这类探测性质的接口用「少重试、短超时」，
+    失败立刻切换备用源，而不是在这里空等。
+    """
+    for attempt in range(attempts or MAX_RETRIES):
         _throttle(batch=batch)
         _STATE["requests"] += 1
         try:
-            resp = SESSION.get(url, params=params, headers={"Referer": referer}, timeout=25)
+            resp = SESSION.get(url, params=params, headers={"Referer": referer}, timeout=timeout)
         except requests.RequestException:
             time.sleep(backoff(attempt))
             continue
@@ -850,10 +855,18 @@ def fetch_kline(code: str, beg: str) -> dict[str, float]:
         "fields1": "f1,f2,f3,f4,f5,f6",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
         "klt": 101, "fqt": 0, "beg": beg, "end": "20500101", "lmt": 100000,
-    }, "https://quote.eastmoney.com/")
+    }, "https://quote.eastmoney.com/", attempts=2, timeout=8)
     data = (payload or {}).get("data")
     if not data or not data.get("klines"):
-        return {}
+        # 东财 K 线「探测时通、随后被掐」：若不立刻切走，每只股票都要按
+        # 5 次重试 × 20s+ 空等，300 只足以把刷新拖到几小时（12-23 18:00 事故）。
+        # 这里直接全局切腾讯并当场用腾讯重取这一只。
+        global _KLINE_SOURCE
+        if _KLINE_SOURCE == "em":
+            _KLINE_SOURCE = "tx"
+            print("  [降级] 东财K线中途不可用，剩余股票改用腾讯K线", flush=True)
+        tx = ("sh" if code.startswith(("6", "9")) else "sz") + code
+        return _tx_kline(tx, beg)
     out: dict[str, float] = {}
     for line in data["klines"]:
         parts = line.split(",")
@@ -1060,7 +1073,7 @@ def _bps_on(dates: list[str], vals: list[float], day: str) -> float | None:
 
 
 def build_history(stocks: list[StockPB], years: int, verbose: bool = True,
-                  allow_proxy: bool = False) -> list[dict]:
+                  allow_proxy: bool = False, workers: int = 8) -> list[dict]:
     """用「当前股本 × 不复权价格 ÷ 当期每股净资产」重建沪深300 加权PB 日序列。
 
     加权PB_t = Σ(股本_i × 收盘价_i,t) / Σ(股本_i × BPS_i,t)
@@ -1082,29 +1095,44 @@ def build_history(stocks: list[StockPB], years: int, verbose: bool = True,
         print(f"       交易日历 {calendar[0]} ~ {calendar[-1]}，共 {len(calendar)} 个交易日")
 
     # 每只股票：当前股本 + 价格序列 + BPS 序列
-    series: list[dict] = []
-    total = len(stocks)
-    n_proxy = 0
-    for idx, s in enumerate(stocks, 1):
+    # 并发抓取：原来 300 只串行 × 每只 1s 节流 + 2 个请求 ≈ 5~6 分钟无任何输出，
+    # 用户看到的就是「卡死」。与 build_extra_history 同样用线程池，并放开节流间隔。
+    def _load_one(s: StockPB):
         if not s.price or not s.mcap or not s.pb or s.pb <= 0:
-            continue
-        shares = s.mcap / s.price
+            return None
         px = fetch_kline(s.code, beg)
         bps = fetch_bps(s.code)
+        proxy = False
         if not bps and allow_proxy and s.price and s.pb and s.pb > 0:
             # 备用口径：BPS = 当前价 ÷ 当前PB（等价于把当前 PB 按价格缩放到缺口日）
             bps = [("1900-01-01", s.price / s.pb)]
-            n_proxy += 1
+            proxy = True
         if not px or not bps:
-            continue
-        series.append({
-            "code": s.code, "shares": shares,
-            "px": px,
-            "bps_dates": [b[0] for b in bps],
-            "bps_vals": [b[1] for b in bps],
-        })
-        if verbose and (idx % 25 == 0 or idx == total):
-            print(f"       已处理 {idx}/{total} 只（有效 {len(series)}）", flush=True)
+            return None
+        return s, px, bps, proxy
+
+    old_interval = REQUEST_INTERVAL
+    REQUEST_INTERVAL = 0.1
+    series: list[dict] = []
+    n_proxy = 0
+    total = len(stocks)
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for idx, res in enumerate(ex.map(_load_one, stocks), 1):
+                if res:
+                    s, px, bps, proxy = res
+                    series.append({
+                        "code": s.code, "shares": s.mcap / s.price,
+                        "px": px,
+                        "bps_dates": [b[0] for b in bps],
+                        "bps_vals": [b[1] for b in bps],
+                    })
+                    if proxy:
+                        n_proxy += 1
+                if verbose and (idx % 25 == 0 or idx == total):
+                    print(f"       已处理 {idx}/{total} 只（有效 {len(series)}）", flush=True)
+    finally:
+        REQUEST_INTERVAL = old_interval
 
     if verbose:
         print(f"       价格/净资产抓取完成，有效样本 {len(series)} 只，开始合成序列…")

@@ -465,11 +465,11 @@ def backfill_gaps(P, missing: list[str]) -> int:
     allow_proxy = all(
         (today_d - datetime.strptime(m, "%Y-%m-%d").date()).days <= 90
         for m in missing)
-    rows = P.build_history(hs_stocks, years, verbose=False, allow_proxy=allow_proxy)
+    rows = P.build_history(hs_stocks, years, verbose=True, allow_proxy=allow_proxy)
     pb_map = {r["date"]: r for r in rows}
     erp_map = {}
     try:
-        _, er = P.build_extra_history(hs_stocks, hs_codes, years=years, verbose=False,
+        _, er = P.build_extra_history(hs_stocks, hs_codes, years=years, verbose=True,
                                       allow_proxy=allow_proxy)
         erp_map = {r["date"]: r for r in er}
     except Exception as ee:
