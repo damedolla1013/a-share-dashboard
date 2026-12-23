@@ -126,7 +126,7 @@ def _head_message() -> str:
 
 
 def commit_and_push() -> tuple[bool, str]:
-    """把 data/ 与 择时-评估体系(权益).html 提交并推送。返回 (是否推送成功, 说明)。"""
+    """把 data/、data.json 与 择时-评估体系(权益).html 提交并推送。返回 (是否推送成功, 说明)。"""
     global GIT
     if not has_remote():
         return True, "未配置远程仓库，跳过推送（本地数据已更新）"
@@ -138,7 +138,10 @@ def commit_and_push() -> tuple[bool, str]:
         return False, ("未找到 git 可执行文件（计划任务的 PATH 里通常没有 git）。"
                        "数据已保存在本地，可手动在命令行执行 git push。")
 
-    rc, out = _git("add", "data", "择时-评估体系(权益).html")
+    # data.json 必须一起提交：它是页面 L2 层的云端兜底快照。
+    # 漏掉它 → 本机每次刷新都重写工作区的 data.json，但远端快照永远停在旧值，
+    # 云端定时任务一旦没跑，L2 就会拿过期数据。
+    rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json")
     if rc != 0:
         return False, f"git add 失败：{out.strip()[:200]}"
 
