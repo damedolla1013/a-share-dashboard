@@ -852,7 +852,23 @@ def write_dashboard(payload: dict, out: str | Path | None = None) -> Path:
     html = html.replace("__LIVE_JS__", live_js)
     target.write_text(html, encoding="utf-8")
     _write_cloud_json(payload)
+    _write_version_file(payload)
     return target
+
+
+def _write_version_file(payload: dict) -> Path:
+    """输出版本标记 version.json：页面靠它自检线上有没有更新的构建。
+
+    页面侧逻辑见 TEMPLATE 里的 checkVersion()。这个文件很小，改动频繁
+    （每次构建都会变），适合做「线上是不是最新版」的探针。
+    """
+    out = {
+        "generated": payload.get("generated"),
+        "asOf": payload.get("asOf"),
+    }
+    path = ROOT / "version.json"
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    return path
 
 
 def _write_cloud_json(payload: dict) -> Path:
@@ -1469,6 +1485,40 @@ function currentReadings(){
   }
   if (liveNow) return liveNow;
   return { date: D.latest.date, pb: D.latest.pb, below: D.latest.below, erp: D.latest.erp };
+}
+
+
+/**
+ * 把「实时点」接到序列末尾。
+ *
+ * 为什么必须有这一步（2026-12-30 验收失败的直接机制）：
+ *   原来只有上证走势图会追加实时点（sseVals），破净率 / ERP / PB 三条线
+ *   画的都是构建时内嵌的静态数组，末端锁死在「这个页面的构建日」。
+ *   于是当浏览器拿到的是一个较旧的页面构建（浏览器缓存、微信/企业微信内置
+ *   浏览器缓存更久等）时，头部读数被实时层更新成当天，破净率/ERP 的走势线
+ *   却停在旧日——同一页面上出现「读数是 12-29、破净率/ERP 走势是 12-23」
+ *   的割裂，看起来像「数据没更新」。
+ *   补上实时点后，无论页面是哪个构建，所有走势线的末端都跟着当天走，
+ *   这种割裂从结构上不可能再出现。
+ */
+function applyLiveToSeries(){
+  if (!liveNow || !liveNow.date) return false;
+  const last = D.dates[D.dates.length - 1];
+  if (!last || liveNow.date <= last) return false;   // 实时日不比序列末日新
+  const ok = v => typeof v === 'number' && isFinite(v);
+  if (!ok(liveNow.pb) || !ok(liveNow.below) || !ok(liveNow.erp)) return false;
+  const grahamAligned = !!(D.graham && D.graham.length === D.dates.length);
+  D.dates.push(liveNow.date);
+  D.pb.push(liveNow.pb);
+  D.below.push(liveNow.below);
+  D.erp.push(liveNow.erp);
+  if (grahamAligned && ok(liveNow.ey) && ok(liveNow.y10) && liveNow.y10){
+    D.graham.push(+(liveNow.ey / liveNow.y10).toFixed(3));
+  }
+  // 日期下拉的可选上界同步到最新
+  const lim = $('dLimit');
+  if (lim) lim.textContent = liveNow.date;
+  return true;
 }
 
 
@@ -2512,6 +2562,7 @@ async function refreshLive(){
     if (!r || r.pb === undefined || r.erp === undefined) throw new Error('返回不完整');
     liveNow = { date: r.date, pb: r.pb, below: r.below, erp: r.erp, ey: r.ey, y10: r.y10 };
     liveSse = r.sse;
+    applyLiveToSeries();          // 把当天读数接到四条序列末尾（走势线跟着走）
     SRC.level = 'L1';
     SRC.label = '实时直取';
     SRC.at = new Date().toLocaleString('zh-CN', { hour12: false });
@@ -2550,6 +2601,7 @@ async function refreshFromCloud(){
       }
       liveNow = { date: j.date, pb: j.pb, below: j.below, erp: j.erp, ey: j.ey, y10: j.y10 };
       if (j.sse) liveSse = j.sse;
+      applyLiveToSeries();          // 同上：L2 快照也接到序列末尾
       SRC.level = 'L2';
       SRC.label = '云端缓存';
       SRC.at = j.generated || j.date;
@@ -2601,6 +2653,29 @@ render();
 
 // 打开即取当天数据（约 1 秒，不阻塞页面渲染）
 setTimeout(refreshLive, 60);
+
+/* ---------- 版本自检：线上有更新的构建就自动换掉当前页面 ----------
+   为什么需要：GitHub Pages 对 HTML 只给 Cache-Control: max-age=600（10 分钟），
+   但微信/企业微信等内置浏览器的缓存策略更久，加上部分桌面浏览器的启发式
+   缓存，用户可能连续几天看到的都是同一个旧构建——旧构建的破净率/ERP 走势
+   停在它的构建日，看起来就像「数据不更新」。轮询 version.json 可以自愈。
+   注意：实时层现在也会把当天读数接到走势线末尾，所以即便没升级页面，
+   读数与走势也都是当天的；版本自检是为了让「历史序列」也尽快跟上。 */
+async function checkVersion(){
+  try{
+    const resp = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!resp.ok) return;
+    const v = await resp.json();
+    if (!v || !v.generated) return;
+    if (D.generated && v.generated > D.generated){
+      // 带版本戳重开，强制绕过浏览器缓存；新页面的 D.generated 会等于
+      // version.json 的值，所以不会反复重载。
+      location.replace(location.pathname + '?v=' + encodeURIComponent(v.generated));
+    }
+  } catch(e){ /* 版本文件取不到就静默忽略，不影响看数 */ }
+}
+setTimeout(checkVersion, 5000);
+setInterval(checkVersion, 15 * 60 * 1000);
 
 // 手动重新取数
 $('btnReload').addEventListener('click', e => {

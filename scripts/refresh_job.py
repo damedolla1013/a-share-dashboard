@@ -141,7 +141,8 @@ def commit_and_push() -> tuple[bool, str]:
     # data.json 必须一起提交：它是页面 L2 层的云端兜底快照。
     # 漏掉它 → 本机每次刷新都重写工作区的 data.json，但远端快照永远停在旧值，
     # 云端定时任务一旦没跑，L2 就会拿过期数据。
-    rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json")
+    # version.json 同理：它是页面的版本探针，漏掉它线上版本自检就永远失效。
+    rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json", "version.json")
     if rc != 0:
         return False, f"git add 失败：{out.strip()[:200]}"
 

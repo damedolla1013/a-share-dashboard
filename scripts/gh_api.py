@@ -129,6 +129,20 @@ def _remote_blobs(owner: str, repo: str, tree_sha: str, token: str) -> dict[str,
     return blobs
 
 
+def _remote_blob_bytes(owner: str, repo: str, sha: str, token: str) -> bytes | None:
+    """取远端某个 blob 的原始字节（取不到返回 None）。"""
+    try:
+        d = _api("GET", f"/repos/{owner}/{repo}/git/blobs/{sha}", token)
+        return base64.b64decode(d.get("content") or "")
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def _is_series_csv(path: str) -> bool:
+    """是不是十年历史序列文件（data/*.csv）。"""
+    return path.startswith("data/") and path.endswith(".csv")
+
+
 def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
     """把本地 HEAD 的内容同步到远端分支。返回 (是否成功, 说明)。"""
     token = read_token()
@@ -147,6 +161,7 @@ def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
 
         entries: list[dict] = []
         added = changed = removed = 0
+        skipped: list[str] = []
         for path, sha in local.items():
             if path not in remote:
                 added += 1
@@ -157,9 +172,20 @@ def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
             # 用 git 里的 blob 内容（不是工作区字节）：工作区可能被 autocrlf
             # 换成 CRLF，直接上传会让远端 sha 与本地 sha 永远不相等，
             # 结果每次都把这批文件重新判成「已修改」重复上传。
-            content = base64.b64encode(_git_bytes(git_exe, "cat-file", "blob", sha)).decode()
+            content = _git_bytes(git_exe, "cat-file", "blob", sha)
+            # 保护：历史序列是「只增不减」的。若远端同一文件的行数比本地多，
+            # 说明远端那份更新（多半是云端定时任务先取到了新一天的数据），
+            # 这时若用本地覆盖，远端多出来的那些交易日会被抹掉。
+            # 这道检查是 2026-12-30 排查「本机与云端两个构建者互相覆盖」时加的。
+            if _is_series_csv(path) and path in remote:
+                rb = _remote_blob_bytes(owner, repo, remote[path], token)
+                if rb is not None and rb.count(b"\n") > content.count(b"\n"):
+                    skipped.append(f"{path}(远端 {rb.count(chr(10).encode())} 行 > 本地 {content.count(chr(10).encode())} 行)")
+                    changed -= 1
+                    continue
             blob = _api("POST", f"/repos/{owner}/{repo}/git/blobs",
-                        token, {"content": content, "encoding": "base64"})
+                        token, {"content": base64.b64encode(content).decode(),
+                                "encoding": "base64"})
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
 
         for path in remote:
@@ -167,6 +193,8 @@ def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
                 entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
                 removed += 1
 
+        if skipped:
+            log("  远端更新的序列文件保持不动：" + "；".join(skipped))
         if not entries:
             return True, f"远端已与本地一致（{head_sha[:8]}），无需推送"
 

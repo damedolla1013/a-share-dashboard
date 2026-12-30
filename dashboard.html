@@ -4,6 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>权益配置-三票分档制</title>
+<!--
+  跳转页。
+  为什么改成 JS 跳转并带版本戳：
+  GitHub Pages 对 HTML 只给 Cache-Control: max-age=600（10 分钟），但微信/企业微信
+  等内置浏览器、以及部分桌面浏览器的启发式缓存会更久，用户可能连续几天看到的都是
+  同一个旧构建——旧构建的破净率/ERP 走势停在它的构建日，看起来像「数据不更新」。
+  这里用 ?v=<时间戳> 强制每次进入都取最新构建。
+  下面那行 meta 只是给禁用 JS 的浏览器兜底。
+-->
 <meta http-equiv="refresh" content="0; url=%E6%8B%A9%E6%97%B6-%E8%AF%84%E4%BC%B0%E4%BD%93%E7%B3%BB%28%E6%9D%83%E7%9B%8A%29.html">
 <style>
   html,body{height:100%;margin:0}
@@ -15,7 +24,16 @@
 <body>
 <div style="text-align:center">
   <div style="margin-bottom:10px">正在打开 权益配置-三票分档制 …</div>
-  <div style="font-size:13px;opacity:.7">若没有自动跳转，请点 <a href="%E6%8B%A9%E6%97%B6-%E8%AF%84%E4%BC%B0%E4%BD%93%E7%B3%BB%28%E6%9D%83%E7%9B%8A%29.html">这里</a></div>
+  <div style="font-size:13px;opacity:.7">若没有自动跳转，请点 <a id="lnk" href="%E6%8B%A9%E6%97%B6-%E8%AF%84%E4%BC%B0%E4%BD%93%E7%B3%BB%28%E6%9D%83%E7%9B%8A%29.html">这里</a></div>
 </div>
+<script>
+  (function () {
+    var target = '%E6%8B%A9%E6%97%B6-%E8%AF%84%E4%BC%B0%E4%BD%93%E7%B3%BB%28%E6%9D%83%E7%9B%8A%29.html';
+    var url = target + '?v=' + Date.now();     // 版本戳：强制绕过浏览器缓存
+    var lnk = document.getElementById('lnk');
+    if (lnk) lnk.setAttribute('href', url);
+    location.replace(url);
+  })();
+</script>
 </body>
 </html>
