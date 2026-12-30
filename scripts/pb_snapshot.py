@@ -1086,6 +1086,11 @@ def build_history(stocks: list[StockPB], years: int, verbose: bool = True,
     则用「当前价 ÷ 当前PB」反推每股净资产。财报一个季度才更新一次，缺口离
     今天不远时这样推算精度足够；长时间重建仍必须用真实财报，不开启此开关。
     """
+    # 必须声明 global：下面要把 REQUEST_INTERVAL 临时调小（0.1s）再复原。
+    # 漏掉 global 时，Python 会把它当成本函数的局部变量，
+    # 于是 `old_interval = REQUEST_INTERVAL` 直接抛 UnboundLocalError——
+    # 补洞路径 100% 崩溃（2026-12-30 实测发现，此前从未真正跑过有空洞的分支）。
+    global REQUEST_INTERVAL
     fin_reset()
     beg = (now_cn().date() - timedelta(days=365 * years + 10)).strftime("%Y%m%d")
     calendar = fetch_trading_calendar(beg)
