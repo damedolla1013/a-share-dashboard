@@ -311,14 +311,19 @@ const LIVE = (function () {
     if (!idx || idx.price === null) throw new Error('上证指数取数失败');
     // 腾讯快照字段：[31]=涨跌额  [32]=涨跌幅(%)  [30]=时间戳
     // 页面里 chgTxt() 会再乘 100，所以这里换算成小数，口径与 build 侧一致。
-    let chg = null;
+    let chg = null, date = '';
     const m = text.match(/v_sh000001="[^"]*"/);
     if (m) {
       const p = m[0].replace(/^v_sh000001="/, '').replace(/";?$/, '').split('~');
       const pct = num(p[32]);
       if (pct !== null) chg = pct / 100;
+      // [30]=时间戳 YYYYMMDDHHMMSS → 市场真实的当前交易日
+      const ts = (p[30] || '').trim();
+      if (/^\d{8}/.test(ts)) {
+        date = ts.slice(0, 4) + '-' + ts.slice(4, 6) + '-' + ts.slice(6, 8);
+      }
     }
-    return { last: idx.price, chg: chg };
+    return { last: idx.price, chg: chg, date: date };
   }
 
   /* ---------- 主流程 ---------- */
@@ -358,7 +363,7 @@ const LIVE = (function () {
 
     // 4) 国债
     const tb = await fetchY10();
-    steps.push('国债 ' + tb.y10);
+    steps.push('国债 ' + tb.y10 + '（' + tb.date + '）');
 
     // 5) ERP
     const erp = eyTtm - tb.y10;
@@ -367,8 +372,21 @@ const LIVE = (function () {
     const sse = await fetchSse();
     steps.push('上证 ' + sse.last);
 
+    // 「当日」标签用腾讯行情的真实成交日，不用国债收益率的发布日。
+    //
+    // 为什么（2026-12-30 验收时发现的口径问题）：
+    //   东财国债收益率每天收盘后才更新，盘中打开页面时它的日期还停在上一交易日。
+    //   如果拿它当「当日」标签，页面会把「今天的实时数据」标成昨天——
+    //   用户看到的就是「数据至 12-29」但走势/读数其实是 12-30 的，
+    //   头尾对不上，像是数据没更新。行情时间戳才是市场真正的当前交易日。
+    const marketDate = sse.date || tb.date || '';
+    // 国债日期与行情日期不一致时（盘中常见），在来源里写清楚，别让口径含糊。
+    const bondNote = (tb.date && marketDate && tb.date !== marketDate)
+      ? '（国债收益率取自 ' + tb.date + '，收盘后更新）'
+      : '';
+
     return {
-      date: tb.date || '',
+      date: marketDate,
       pb: hs.pb,
       ey: eyTtm,
       erp: erp,
@@ -377,7 +395,8 @@ const LIVE = (function () {
       n: hs.n,
       nAll: below.n,
       sse: sse,
-      src: '实时直取（' + steps.join(' / ') + '，' + ((Date.now() - t0) / 1000).toFixed(1) + 's）' + eySrc
+      src: '实时直取（' + steps.join(' / ') + '，' + ((Date.now() - t0) / 1000).toFixed(1) + 's）'
+          + eySrc + bondNote
     };
   }
 
