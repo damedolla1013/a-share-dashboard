@@ -138,13 +138,68 @@ def _remote_blob_bytes(owner: str, repo: str, sha: str, token: str) -> bytes | N
         return None
 
 
+def remote_file_bytes(path: str, git_exe: str, ref: str = BRANCH) -> bytes | None:
+    """读远端分支上某个文件的原始字节（走 API，不依赖 git fetch）。
+
+    为什么不用 git fetch：本机到 github.com 的链路不稳——实测多次出现
+    `schannel: server closed abruptly` / `CONNECT tunnel failed 502`，
+    而 api.github.com 一直可达。这条读通道必须独立于 git 链路，
+    否则「先看远端再决定要不要抓数」这一步会在最需要的时候失效。
+
+    返回原始字节（BOM、行尾都原样保留），取不到返回 None。
+    """
+    token = read_token()
+    if not token:
+        return None
+    try:
+        owner, repo = _repo_slug(git_exe)
+        d = _api("GET", f"/repos/{owner}/{repo}/contents/{path}?ref={ref}", token)
+        raw = d.get("content")
+        if raw:
+            return base64.b64decode(raw)
+        url = d.get("download_url")
+        if url:
+            with urllib.request.urlopen(url, timeout=90) as r:
+                return r.read()
+        return None
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def remote_file_text(path: str, git_exe: str, ref: str = BRANCH) -> str | None:
+    """remote_file_bytes 的文本版本（解码为 UTF-8，忽略 BOM）。"""
+    b = remote_file_bytes(path, git_exe, ref)
+    if b is None:
+        return None
+    return b.decode("utf-8-sig", "replace")
+
+
 def _is_series_csv(path: str) -> bool:
     """是不是十年历史序列文件（data/*.csv）。"""
     return path.startswith("data/") and path.endswith(".csv")
 
 
-def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
-    """把本地 HEAD 的内容同步到远端分支。返回 (是否成功, 说明)。"""
+def _in_scope(path: str, only_prefixes: list[str] | None) -> bool:
+    """只同步指定路径前缀时，判断该文件是否在范围内。None 表示全量同步。"""
+    if only_prefixes is None:
+        return True
+    return any(path.startswith(p) for p in only_prefixes)
+
+
+def push_files(git_exe: str, message: str, log=print,
+               only_prefixes: list[str] | None = None) -> tuple[bool, str]:
+    """把本地 HEAD 的内容同步到远端分支。返回 (是否成功, 说明)。
+
+    only_prefixes
+    -------------
+    只同步这些路径前缀下的文件，其余文件在远端保持原样（不动、不删）。
+
+    为什么需要它：2026-12-30 起云端是线上页面的**唯一构建者**，本机只负责
+    抓数、只提交数据。本机工作区里的 HTML / version.json 是上一次构建的旧产物
+    ——如果 API 兜底按整树同步，就会用本机的旧页面覆盖掉云端刚构建好的新页面，
+    线上产物随之倒退。本机调用时传 only_prefixes=["data/", "data.json"]，
+    数据照推，页面绝不动。
+    """
     token = read_token()
     if not token:
         return False, (f"未找到 GitHub token：请在项目根目录放 github_token.txt"
@@ -163,6 +218,8 @@ def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
         added = changed = removed = 0
         skipped: list[str] = []
         for path, sha in local.items():
+            if not _in_scope(path, only_prefixes):
+                continue
             if path not in remote:
                 added += 1
             elif remote[path] != sha:
@@ -189,6 +246,8 @@ def push_files(git_exe: str, message: str, log=print) -> tuple[bool, str]:
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
 
         for path in remote:
+            if not _in_scope(path, only_prefixes):
+                continue
             if path not in local:
                 entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
                 removed += 1

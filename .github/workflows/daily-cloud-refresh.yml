@@ -10,10 +10,16 @@ name: Daily Cloud Refresh
 # 本 workflow 把抓数搬到 GitHub runner：
 #   - 不受本机电源、休眠、系统更新影响
 #   - runner 环境固定，不会像本机那样被清掉 Python 依赖
+#   - 自己补历史空洞、自己抓当天、自己重建页面
 #   - 产出 data.json（云端兜底）与重建后的 HTML
 #
 # 页面端有三层取数（L1 浏览器实时 / L2 本文件产出的 data.json / L3 静态内嵌），
 # 本 workflow 负责的是 L2 与静态页的每日更新。
+#
+# 2026-12-30 起，本 workflow 是**线上页面的唯一构建者**：
+#   云端  → 补洞 + 抓当天 + 重建页面 + 提交 + 部署（唯一）
+#   本机  → 只抓数、只提交数据（--data-only），不再产出页面
+# 这样线上产物有唯一来源，不会再出现两个构建者互相覆盖。
 
 on:
   schedule:
@@ -54,17 +60,20 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Fetch and rebuild
+      # 云端唯一入口：补历史空洞 → 抓当天 → 重建页面（HTML + data.json + version.json）
+      # 退出码：0 成功 / 2 彻底失败（页面都没建出来，必须报错退出）
+      #        4 页面已建但数据仍落后（警告，继续提交已有数据）
+      - name: Fetch, backfill and rebuild
         id: build
         run: |
           set +e
-          timeout 1500 python scripts/build_dashboard.py --auto 2>&1 | tail -80
-          echo "BUILD_EXIT=${PIPESTATUS[0]}"
+          timeout 1800 python scripts/cloud_refresh.py 2>&1 | tail -150
+          echo "CLOUD_EXIT=${PIPESTATUS[0]}"
           python - <<'PY'
-          import json, pathlib, re
+          import json, pathlib, re, sys
           p = pathlib.Path("择时-评估体系(权益).html")
           if not p.exists():
-              print("::error::build produced no html"); raise SystemExit(1)
+              print("::error::build produced no html"); sys.exit(1)
           h = p.read_text(encoding="utf-8")
           m = re.search(r"const D = (\{.*?\});", h, re.S)
           d = json.loads(m.group(1))
@@ -72,6 +81,11 @@ jobs:
           dj = pathlib.Path("data.json")
           print("data.json =", dj.read_text(encoding="utf-8") if dj.exists() else "MISSING")
           PY
+          # CLOUD_EXIT=2 表示抓数/建页彻底失败，直接让 job 失败（不提交半成品）
+          if [ "${CLOUD_EXIT}" = "2" ]; then
+            echo "::error::cloud refresh failed hard (exit 2)"
+            exit 1
+          fi
 
       - name: Commit and push
         run: |

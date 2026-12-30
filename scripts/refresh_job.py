@@ -1,25 +1,35 @@
-"""每日刷新作业：抓数 → 重建页面 → 提交并推送（驱动 GitHub Pages 重新部署）。
+"""每日刷新作业（本机侧）：抓数 → 提交数据（→ 可选重建页面）。
 
-为什么是这个流程
-----------------
-原本设想让 GitHub Actions 每天自己抓数再部署。但实测发现：**东财会对触发
-风控的 IP 做临时封锁**（连接被直接掐断，而非返回 429）。GitHub 的 runner 在
-海外机房 IP，被封的概率远高于家用宽带。
+分工（2026-12-30 起）
+--------------------
+云端（GitHub Actions，18:35 / 22:35）：**线上页面的唯一构建者**
+    补历史空洞 → 抓当天 → 重建页面 → 提交 → 部署 Pages
+本机（Windows 计划任务 18:00）：**只抓数、只提交数据**，不再产出页面
+    降级为「云端被接口封住时的替补」——云端抓不到时，家宽 IP 往往反而能抓到。
 
-所以改成：**本地机器负责抓数（已有计划任务），抓完推送到 GitHub，
-Pages 随之自动重新部署。** 仓库只承担「存数据 + 托管页面」的角色，
-不在 CI 里碰东财接口。
+为什么这样分
+------------
+此前本机与云端**都是**页面构建者，两边互相覆盖：线上产物在两个来源之间跳，
+且本机较旧的树会把云端已取到的新数据抹掉。现在线上产物有唯一来源。
+
+由此带来的两条硬规则
+--------------------
+1. 本机**只提交 data/ 下的历史序列**，绝不提交 HTML / version.json /
+   脚本——那些是云端的产物。
+2. 本机推送前**先看远端**：远端数据更新就直接对齐远端退出，绝不用本机
+   较旧的数据覆盖云端已取到的新交易日。
 
 抗封锁重试
 ----------
 东财的封锁是临时的（通常几十分钟到几小时）。本作业不会因为一次失败就放弃：
-按 5 / 15 / 30 / 45 分钟的冷却间隔重试，累计最长等待约 1.5 小时，
+按 5 / 15 / 30 分钟的冷却间隔重试，累计最长等待约 50 分钟，
 足够等到封锁解除。
 
 用法
 ----
-    python scripts/refresh_job.py            # 抓数 + 重建 + 提交推送
-    python scripts/refresh_job.py --no-push  # 只抓数重建，不推送
+    python scripts/refresh_job.py              # 抓数 + 提交数据（默认，本机计划任务用）
+    python scripts/refresh_job.py --with-page  # 额外重建并提交页面（排障/手动用）
+    python scripts/refresh_job.py --no-push    # 只抓数，不推送
 """
 from __future__ import annotations
 
@@ -36,6 +46,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build_dashboard as B          # noqa: E402
+
+# 三条历史序列：远端进度以它们为准（三者取最小 = 远端整体进度）
+SERIES_FILES = ("data/hs300_pb_history.csv",
+                "data/all_a_below_history.csv",
+                "data/hs300_erp_history.csv")
 
 # 重试冷却（分钟）：抓取失败后的等待时间
 # 外层长冷却：扛住东财的 IP 级封锁
@@ -125,8 +140,88 @@ def _head_message() -> str:
     return (out or "").strip() or "data: refresh"
 
 
-def commit_and_push() -> tuple[bool, str]:
-    """把 data/、data.json 与 择时-评估体系(权益).html 提交并推送。返回 (是否推送成功, 说明)。"""
+def remote_series_date() -> str | None:
+    """读远端 master 上三条历史序列的最新日期（三者取最小 = 远端整体进度）。
+
+    走 GitHub API（api.github.com）而不是 git fetch：本机到 github.com 的
+    链路实测会被掐断（schannel 断链 / CONNECT tunnel 502），而 API 一直可达。
+    这条读通道必须独立于 git 链路——否则「先看远端再决定要不要抓数」这一步
+    会在最需要的时候失效。
+    """
+    global GIT
+    if GIT is None:
+        GIT = find_git()
+    if GIT is None:
+        return None
+    try:
+        import gh_api
+    except Exception as exc:                           # noqa: BLE001
+        log(f"  远端同步：gh_api 不可用（{type(exc).__name__}），按本地状态继续")
+        return None
+    dates: list[str] = []
+    for f in SERIES_FILES:
+        text = gh_api.remote_file_text(f, GIT, ref="master")
+        if not text:
+            continue
+        rows = [ln for ln in text.splitlines() if ln.strip()]
+        if len(rows) < 2:          # 只有表头 = 没有数据行
+            continue
+        d = rows[-1].split(",")[0].strip()
+        if d:
+            dates.append(d)
+    if not dates:
+        log("  远端同步：读不到远端序列（API 不通或文件为空），按本地状态继续")
+        return None
+    return min(dates)
+
+
+def _align_to_remote(log=print) -> bool:
+    """把本机对齐到远端最新状态。
+
+    优先 `fetch + reset --hard origin/master`：连历史一起对齐，避免下次推送
+    被「non-fast-forward」拒掉。git 链路不通时退化为「用 API 把远端数据文件
+    直接写回工作区」——只动数据，脚本等人造的东西不该被远端同步悄悄覆盖。
+    """
+    global GIT
+    if GIT is None:
+        GIT = find_git()
+    rc, out = _git("status", "--porcelain")
+    dirty = bool(rc == 0 and out.strip())
+    if not dirty:
+        rc, out = _git("fetch", "origin", "master")
+        if rc == 0:
+            rc, out = _git("reset", "--hard", "origin/master")
+            if rc == 0:
+                log("  已对齐远端 origin/master（历史与数据一并同步）")
+                return True
+        log(f"  git fetch/reset 未成功（{out.strip()[:100]}），改用 API 直接同步数据")
+    try:
+        import gh_api
+        synced = 0
+        for f in SERIES_FILES:
+            b = gh_api.remote_file_bytes(f, GIT, ref="master")
+            if b is None:
+                continue
+            (ROOT / f).write_bytes(b)
+            synced += 1
+        if synced:
+            log(f"  已通过 API 把远端 {synced} 个序列文件同步到本机工作区")
+            return True
+        log("  API 同步失败：远端序列读不到，本机保持原样")
+        return False
+    except Exception as exc:                           # noqa: BLE001
+        log(f"  API 同步异常（{type(exc).__name__}: {str(exc)[:100]}），本机保持原样")
+        return False
+
+
+def commit_and_push(data_only: bool = True) -> tuple[bool, str]:
+    """把数据提交并推送。返回 (是否推送成功, 说明)。
+
+    data_only=True（本机默认，也是计划任务的用法）：**只提交 data/ 下的
+    历史序列**。页面、version.json、脚本都是云端的产物，本机不碰——
+    否则线上产物会在两个构建者之间来回跳，且本机较旧的树会覆盖云端的新构建。
+    data_only=False（手动/排障）：保持历史行为，页面与代码一并提交。
+    """
     global GIT
     if not has_remote():
         return True, "未配置远程仓库，跳过推送（本地数据已更新）"
@@ -138,13 +233,15 @@ def commit_and_push() -> tuple[bool, str]:
         return False, ("未找到 git 可执行文件（计划任务的 PATH 里通常没有 git）。"
                        "数据已保存在本地，可手动在命令行执行 git push。")
 
-    # 发布范围：数据 + 页面 + 生成物 + **代码**。
-    # 为什么代码必须一起发：页面是 scripts/build_dashboard.py 生成的，
-    # 如果只发页面不发票据，云端定时任务下次重建时用的是远端那份旧脚本，
-    # 刚发布的新能力会被悄悄回退掉。
-    # data.json 是页面 L2 层的云端兜底快照；version.json 是页面的版本探针。
-    rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json", "version.json",
-                   "scripts", ".github", "index.html", "dashboard.html", "README.md")
+    if data_only:
+        rc, out = _git("add", "data")
+    else:
+        # 发布范围：数据 + 页面 + 生成物 + **代码**。
+        # 为什么代码必须一起发：页面是 scripts/build_dashboard.py 生成的，
+        # 如果只发页面不发票据，云端定时任务下次重建时用的是远端那份旧脚本，
+        # 刚发布的新能力会被悄悄回退掉。
+        rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json", "version.json",
+                       "scripts", ".github", "index.html", "dashboard.html", "README.md")
     if rc != 0:
         return False, f"git add 失败：{out.strip()[:200]}"
 
@@ -164,7 +261,9 @@ def commit_and_push() -> tuple[bool, str]:
         log("  git push 不可用，改用 GitHub API 推送 …")
         try:
             import gh_api
-            ok, msg = gh_api.push_files(GIT, _head_message(), log=log)
+            ok, msg = gh_api.push_files(
+                GIT, _head_message(), log=log,
+                only_prefixes=["data/"] if data_only else None)
         except Exception as exc:                   # noqa: BLE001
             ok, msg = False, f"API 兜底异常（{type(exc).__name__}: {str(exc)[:120]}）"
         if ok:
@@ -313,12 +412,31 @@ def run_once() -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="每日刷新作业（抓数 + 重建 + 推送）")
+    ap = argparse.ArgumentParser(
+        description="每日刷新作业（抓数 + 提交数据；--with-page 时额外重建页面）")
     ap.add_argument("--no-push", action="store_true", help="不提交推送")
+    ap.add_argument("--with-page", action="store_true",
+                    help="额外重建并提交页面（默认不建页面——云端是唯一页面构建者）")
     args = ap.parse_args()
+    data_only = not args.with_page
 
     # 环境自愈：专属 Python 坏了就后台重建（本次用现有解释器跑完，下次自动切换）
     env_selfheal()
+
+    # --- 先看远端 -----------------------------------------------------------
+    # 云端（18:35/22:35）是唯一页面构建者，也是数据的主要来源。
+    # 本机 18:00 跑的价值在于「云端被接口封住时补位」；若远端数据已经更新，
+    # 本机再抓一遍只会得到**更旧**的数据（云端 18:35 那趟拿的是收盘后终值），
+    # 反而有覆盖风险。所以这里先对齐远端，直接退出。
+    remote_date = remote_series_date()
+    if remote_date:
+        local_date = B._last_cached_date()
+        log(f"  远端序列最新 {remote_date} / 本机序列最新 {local_date or '无'}")
+        if not local_date or remote_date > local_date:
+            log("  远端数据更新，本机对齐远端后退出"
+                "（云端为唯一构建者，本机仅在云端失败时补位）")
+            _align_to_remote(log=log)
+            return 0
 
     ok = False
     for rnd in range(1, MAX_ROUNDS + 1):
@@ -339,13 +457,20 @@ def main() -> int:
                 "可稍后双击 启动.bat 重试。")
         return 2
 
-    # 无论是否抓到新数据，都重建一次页面（页面数据整块内嵌，重算即最新）
-    try:
-        payload = B.build_payload(live=False, auto=False)
-        out = B.write_dashboard(payload)          # 必须真正落盘，只算 payload 页面不会变
-        log(f"页面已重建：{out.name}（{payload['meta']['range']}）")
-    except Exception as exc:                       # noqa: BLE001
-        log(f"[警告] 页面重建失败：{exc}")
+    # 页面由云端统一构建，本机默认不再产出（--with-page 时才重建）。
+    # 本机工作区的 HTML 会在下一轮对齐远端时同步成云端的版本，
+    # 所以本机双击打开看到的仍然是最新构建。
+    if data_only:
+        log("页面构建已交给云端，本机本次只提交数据"
+            "（需要手动重建页面时加 --with-page）")
+    else:
+        # 无论是否抓到新数据，都重建一次页面（页面数据整块内嵌，重算即最新）
+        try:
+            payload = B.build_payload(live=False, auto=False)
+            out = B.write_dashboard(payload)          # 必须真正落盘，只算 payload 页面不会变
+            log(f"页面已重建：{out.name}（{payload['meta']['range']}）")
+        except Exception as exc:                       # noqa: BLE001
+            log(f"[警告] 页面重建失败：{exc}")
 
     # 数据是否真的追上「最近完整交易日」：没追上不许报 OK。
     # 12-22：补数因缺 akshare 失败，脚本仍 exit 0 并打印 [OK]，启动脚本照常提示
@@ -386,7 +511,7 @@ def main() -> int:
             _notify("择时看板 · 数据没更新", behind_msg + "。请查看日志或双击 启动.bat。")
         return 4 if behind else 0
 
-    ok2, msg = commit_and_push()
+    ok2, msg = commit_and_push(data_only=data_only)
     log(f"  推送：{msg}")
     if not ok2:
         _notify("择时看板 · 推送失败",

@@ -13,11 +13,16 @@ rem    - Locates a working Python (with requests) automatically.
 rem    - Acquires a lock via scripts\lock_guard.py (stale locks auto-drop
 rem      after 3 hours, so a crashed run cannot block later days).
 rem    - Runs scripts\refresh_job.py, which:
+rem        * checks the REMOTE series first (read via GitHub API, because
+rem          the git link to github.com is unreliable from this machine);
+rem          if the cloud job already has newer data it aligns and exits,
 rem        * fetches only when the local series is behind the latest
 rem          trading day (a normal day is ~1s),
 rem        * retries with cooldown when eastmoney blocks the IP,
-rem        * rebuilds the page and records a decision entry,
-rem        * commits and pushes to GitHub so Pages redeploys.
+rem        * commits ONLY the data/ folder and pushes it to GitHub.
+rem          The PAGE is built by the cloud job - it is the only builder,
+rem          so this machine never overwrites the online page with an
+rem          older build.
 rem    - Writes a timestamped log under .\logs\ and keeps 30 days.
 rem  Exit code: 0 = success, 2 = no python, 3 = push failed,
 rem            4 = refreshed but data STILL behind the latest
