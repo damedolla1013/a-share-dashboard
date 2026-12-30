@@ -138,11 +138,13 @@ def commit_and_push() -> tuple[bool, str]:
         return False, ("未找到 git 可执行文件（计划任务的 PATH 里通常没有 git）。"
                        "数据已保存在本地，可手动在命令行执行 git push。")
 
-    # data.json 必须一起提交：它是页面 L2 层的云端兜底快照。
-    # 漏掉它 → 本机每次刷新都重写工作区的 data.json，但远端快照永远停在旧值，
-    # 云端定时任务一旦没跑，L2 就会拿过期数据。
-    # version.json 同理：它是页面的版本探针，漏掉它线上版本自检就永远失效。
-    rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json", "version.json")
+    # 发布范围：数据 + 页面 + 生成物 + **代码**。
+    # 为什么代码必须一起发：页面是 scripts/build_dashboard.py 生成的，
+    # 如果只发页面不发票据，云端定时任务下次重建时用的是远端那份旧脚本，
+    # 刚发布的新能力会被悄悄回退掉。
+    # data.json 是页面 L2 层的云端兜底快照；version.json 是页面的版本探针。
+    rc, out = _git("add", "data", "择时-评估体系(权益).html", "data.json", "version.json",
+                   "scripts", ".github", "index.html", "dashboard.html", "README.md")
     if rc != 0:
         return False, f"git add 失败：{out.strip()[:200]}"
 
@@ -166,10 +168,37 @@ def commit_and_push() -> tuple[bool, str]:
         except Exception as exc:                   # noqa: BLE001
             ok, msg = False, f"API 兜底异常（{type(exc).__name__}: {str(exc)[:120]}）"
         if ok:
+            _resync_to_remote(log=log)
             return True, f"git push 失败，已改用 API 推送：{msg}"
         return False, (f"git push 失败：{out.strip()[:150]}；"
                        f"API 兜底也失败：{msg}")
     return True, "已提交并推送到 GitHub，Pages 将自动重新部署"
+
+
+def _resync_to_remote(log=print) -> None:
+    """API 推送后，把本地分支重新锚到远端最新提交上。
+
+    为什么必须做：API 兜底推送是在远端**新建**一个提交（内容与本地 HEAD
+    相同、SHA 不同），本地与远端的历史从此对不上——git 认不出两边是同一个
+    提交，于是下次合并会大面积冲突（页面/data.json/scripts 全撞），
+    而且两边会互相覆盖。推完立刻重锚一次，这条链就不会再分叉。
+    注意：重锚的前提是工作区没有未提交改动（有的话放弃重锚）。
+    """
+    rc, out = _git("status", "--porcelain")
+    if rc == 0 and out.strip():
+        log("  工作区有未提交改动，跳过重锚（避免丢改动）")
+        return
+    rc, out = _git("rev-parse", "--abbrev-ref", "HEAD")
+    branch = out.strip() if rc == 0 and out.strip() else "master"
+    rc, out = _git("fetch", "origin", branch)
+    if rc != 0:
+        log(f"  重锚失败（fetch 失败）：{out.strip()[:120]}")
+        return
+    rc, out = _git("reset", "--hard", f"origin/{branch}")
+    if rc != 0:
+        log(f"  重锚失败（reset 失败）：{out.strip()[:120]}")
+        return
+    log(f"  已重锚到 origin/{branch}（消除本地与远端的历史分叉）")
 
 
 def data_lag() -> tuple[str | None, str | None]:
